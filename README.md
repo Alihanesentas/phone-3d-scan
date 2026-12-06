@@ -1,5 +1,5 @@
 # phone-3d-scan
 
-Telefon kamerasından alınan görüntüleri işleyerek 3D model çıkarma fikri.
+An idea for building 3D models by processing images captured with a phone camera.
 
-Durum: yapılacak. Henüz kod yok.
+Status: planned. No code yet.
