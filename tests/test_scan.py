@@ -61,7 +61,7 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
             time.sleep(0.2)
         assert status["state"] == "done", status
         assert status["message"].endswith("from 16 of 16 photos")
-        assert "no focal length recorded in 0003.jpg" in status["warnings"]
+        assert status["warnings"] == ["no focal length recorded in 0003.jpg"]
         assert ask("GET", "/model.glb").startswith(b"glTF")
         assert b"<canvas" in ask("GET", "/model.html")
     finally:
