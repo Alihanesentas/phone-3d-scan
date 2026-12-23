@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -84,7 +85,11 @@ def _frames(source: Path, folder: Path) -> int:
     for frame in select(read_frames(source), report):
         (folder / "images").mkdir(parents=True, exist_ok=True)
         path = folder / "images" / f"{frame.name}.jpg"
-        if not cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+        if path.exists():
+            raise ValueError(f"two photos are called {frame.name}: rename one of them")
+        if frame.path is not None and frame.path.suffix.lower() in (".jpg", ".jpeg"):
+            shutil.copyfile(frame.path, path)  # keeps the focal length in the metadata
+        elif not cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
             raise ValueError(f"cannot write {path}")
     if not report.choices:
         raise ValueError(f"no frames in {source}")

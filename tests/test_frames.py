@@ -104,3 +104,34 @@ def test_video_and_folder_commands(walk, tmp_path, capsys):
     (tmp_path / "empty").mkdir()
     with pytest.raises(SystemExit):
         main(["frames", str(tmp_path / "empty"), str(tmp_path / "x")])
+
+
+def test_chosen_photos_keep_their_metadata(walk, tmp_path):
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    exif = b"Exif\0\0MM\0*\0\0\0\x08\0\0\0\0\0\0"
+    segment = b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif
+    for i in (0, 20, 40):
+        data = cv2.imencode(".jpg", walk[i])[1].tobytes()
+        (photos / f"IMG_{i}.JPG").write_bytes(data[:2] + segment + data[2:])
+    assert main(["frames", str(photos), str(tmp_path / "scan")]) == 0
+    written = list((tmp_path / "scan" / "images").iterdir())
+    assert written
+    for path in written:
+        assert path.read_bytes() == (photos / f"{path.stem}.JPG").read_bytes()
+
+
+def test_photos_are_read_in_the_order_they_were_taken(walk, tmp_path):
+    for i in (2, 10, 9, 1):
+        cv2.imwrite(str(tmp_path / f"IMG_{i}.jpg"), walk[i])
+    (tmp_path / "._IMG_1.jpg").write_bytes(b"macOS metadata")
+    assert [f.name for f in read_frames(tmp_path)] == ["IMG_1", "IMG_2", "IMG_9", "IMG_10"]
+
+
+def test_photos_with_the_same_name_do_not_replace_each_other(walk, tmp_path):
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    cv2.imwrite(str(photos / "a.jpg"), walk[0])
+    cv2.imwrite(str(photos / "a.png"), walk[20])
+    with pytest.raises(SystemExit):
+        main(["frames", str(photos), str(tmp_path / "scan")])

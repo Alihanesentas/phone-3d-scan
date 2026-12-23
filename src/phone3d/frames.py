@@ -7,6 +7,7 @@ degrees: without a reconstruction the angle between two frames is unknown.
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 class Frame:
     name: str
     image: np.ndarray  # BGR, full size
+    path: Path | None = None  # the photo it was read from; None for a video
 
 
 @dataclass(frozen=True)
@@ -61,19 +63,26 @@ class Report:
         return found
 
 
+def _shooting_order(path: Path) -> list:
+    """Sort key that puts IMG_2 before IMG_10."""
+    parts = re.split(r"([0-9]+)", path.name.lower())
+    return [int(part) if i % 2 else part for i, part in enumerate(parts)]
+
+
 def read_frames(source: str | Path) -> Iterator[Frame]:
-    """Photos of a folder in name order, or the sharpest frame of every tenth of a second
-    of a video."""
+    """Photos of a folder in the order of their numbers, or the sharpest frame of every tenth
+    of a second of a video."""
     source = Path(source)
     if source.is_dir():
-        paths = sorted(p for p in source.iterdir() if p.suffix.lower() in PHOTO_TYPES)
+        files = (p for p in source.iterdir() if not p.name.startswith("."))
+        paths = sorted((p for p in files if p.suffix.lower() in PHOTO_TYPES), key=_shooting_order)
         if not paths:
             raise ValueError(f"no photos in {source} (HEIC photos must be exported as JPEG)")
         for path in paths:
             image = cv2.imread(str(path))
             if image is None:
                 raise ValueError(f"cannot read {path}")
-            yield Frame(path.stem, image)
+            yield Frame(path.stem, image, path)
         return
     video = cv2.VideoCapture(str(source))
     try:
