@@ -27,6 +27,9 @@ MIN_KEPT = 0.35
 """Share of the points that must survive between chosen frames to count as overlap."""
 BLURRY = 0.5
 """Sharpness below this share of the usual value nearby counts as blurred."""
+MIN_READ = 0.9
+"""A video with a smaller share of readable frames is reported. Not 1: some files only
+give an estimate of their length."""
 
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 
@@ -51,10 +54,17 @@ class Choice:
 class Report:
     looked_at: int = 0
     choices: list[Choice] = field(default_factory=list)
+    frames_read: int = 0  # of a video
+    frames_expected: int = 0  # length the video file states; 0 if unknown
 
     def problems(self) -> list[str]:
         """What to film again, in plain words."""
         found = []
+        if self.frames_read < MIN_READ * self.frames_expected:
+            found.append(
+                f"the video stops early: {self.frames_read} of {self.frames_expected} frames "
+                "can be read, copy it from the phone again"
+            )
         for before, choice in zip([None, *self.choices], self.choices, strict=False):
             if choice.gap:
                 found.append(f"no overlap between {before.name} and {choice.name}: film it again")
@@ -69,9 +79,9 @@ def _shooting_order(path: Path) -> list:
     return [int(part) if i % 2 else part for i, part in enumerate(parts)]
 
 
-def read_frames(source: str | Path) -> Iterator[Frame]:
+def read_frames(source: str | Path, report: Report | None = None) -> Iterator[Frame]:
     """Photos of a folder in the order of their numbers, or the sharpest frame of every tenth
-    of a second of a video."""
+    of a second of a video. The length of a video is noted in ``report``."""
     source = Path(source)
     if source.is_dir():
         files = (p for p in source.iterdir() if not p.name.startswith("."))
@@ -102,6 +112,9 @@ def read_frames(source: str | Path) -> Iterator[Frame]:
                 yield best
                 best, best_sharpness = None, -1.0
             if not more:
+                if report is not None:
+                    report.frames_read = i
+                    report.frames_expected = max(int(video.get(cv2.CAP_PROP_FRAME_COUNT)), 0)
                 return
     finally:
         video.release()

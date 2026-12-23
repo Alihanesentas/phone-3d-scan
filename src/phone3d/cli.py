@@ -85,7 +85,7 @@ def _frames(source: Path, folder: Path) -> int:
     if folder.exists() and any(folder.iterdir()):
         raise FileExistsError(f"{folder} is not empty")
     report = Report()
-    for frame in select(read_frames(source), report):
+    for frame in select(read_frames(source, report), report):
         (folder / "images").mkdir(parents=True, exist_ok=True)
         path = folder / "images" / f"{frame.name}.jpg"
         if path.exists():

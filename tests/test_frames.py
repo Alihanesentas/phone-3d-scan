@@ -106,6 +106,23 @@ def test_video_and_folder_commands(walk, tmp_path, capsys):
         main(["frames", str(tmp_path / "empty"), str(tmp_path / "x")])
 
 
+def test_a_video_that_stops_early_is_reported(walk, tmp_path, capsys):
+    path = tmp_path / "walk.avi"
+    video = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (320, 240))
+    for image in walk:
+        for _ in range(3):
+            video.write(image)
+    video.release()
+    main(["frames", str(path), str(tmp_path / "whole")])
+    assert "stops early" not in capsys.readouterr().out
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+    main(["frames", str(path), str(tmp_path / "half")])
+    text = capsys.readouterr().out
+    assert "stops early" in text and "of 123 frames" in text
+    assert "All neighbours overlap" not in text
+
+
 def test_chosen_photos_keep_their_metadata(walk, tmp_path):
     photos = tmp_path / "photos"
     photos.mkdir()
