@@ -13,9 +13,10 @@ from phone3d.coverage import advice
 from phone3d.dense import depth_maps
 from phone3d.exif import read_photo, warnings
 from phone3d.export import Model, write_glb
+from phone3d.lens import reconstruct_with_lens
 from phone3d.mesh import bounds_of, fuse, keep_large_parts
 from phone3d.ply import write_ply
-from phone3d.sparse import Reconstruction, ReconstructionError, reconstruct, transformed
+from phone3d.sparse import Reconstruction, ReconstructionError, transformed
 from phone3d.viewer import write_viewer
 
 LONG_SIDE = 1200
@@ -47,7 +48,8 @@ def scan_photos(paths: Sequence[Path], folder: Path, log: Callable[[str], None])
         image, scale = _reduced(image)
         images.append(image[..., ::-1].copy())
         K.append(_intrinsics(photo.focal_pixels * scale, image))
-    model = upright(reconstruct(images, np.stack(K), log=log))
+    model, images = reconstruct_with_lens(images, np.stack(K), log=log)
+    model = upright(model)
     log(f"{len(model.photos)} of {len(paths)} photos placed, looking for the surface")
     for line in advice(model, len(paths)):
         log(f"warning: {line}")
