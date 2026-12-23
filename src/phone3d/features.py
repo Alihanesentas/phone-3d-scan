@@ -28,7 +28,9 @@ def detect(image: np.ndarray, max_features: int = MAX_FEATURES) -> Features:
     compares better with the Euclidean distance.
     """
     grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
-    points, descriptors = cv2.SIFT_create(nfeatures=max_features).detectAndCompute(grey, None)
+    # Without precise upscaling OpenCV places every feature a constant part of a pixel off.
+    sift = cv2.SIFT_create(nfeatures=max_features, enable_precise_upscale=True)
+    points, descriptors = sift.detectAndCompute(grey, None)
     if descriptors is None:
         return Features(np.zeros((0, 2)), np.zeros((0, 128), np.float32))
     order = np.argsort([-p.response for p in points], kind="stable")

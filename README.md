@@ -2,8 +2,8 @@
 
 Build 3D models from photos taken with a phone.
 
-Status: early. Feature matching and the relative pose of two photos work on a synthetic
-scene; full reconstruction is not written yet. The approach is described in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
+Status: early. Camera poses and a sparse point cloud work on a synthetic scene. There is no
+dense surface yet, and real photos have not been tried. The approach is described in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
 
 ## Setup
 
@@ -44,12 +44,32 @@ with noise of one grey level:
 
 | Angle between photos | Matches | Rotation error | Direction error | Failed |
 |---|---|---|---|---|
-| 10° | 1782 | 0.008° | 0.031° | 0 of 35 |
-| 20° | 1094 | 0.022° | 0.034° | 0 of 34 |
-| 30° | 299 | 0.040° | 0.071° | 0 of 33 |
-| 40° | 62 | 0.198° | 0.183° | 0 of 32 |
-| 50° | 25 | 0.413° | 0.482° | 22 of 31 |
-| 60° | 18 | – | – | 30 of 30 |
+| 10° | 1767 | 0.008° | 0.023° | 0 of 35 |
+| 20° | 1093 | 0.014° | 0.026° | 0 of 34 |
+| 30° | 304 | 0.050° | 0.056° | 0 of 33 |
+| 40° | 64 | 0.153° | 0.146° | 0 of 32 |
+| 50° | 23 | 0.669° | 0.526° | 22 of 31 |
+| 60° | 17 | 1.097° | 0.621° | 29 of 30 |
 
 Photos should therefore be at most 20° to 30° apart. Expect real photos to do worse: they
 have blur, highlights, lens distortion and intrinsics that are only roughly known.
+
+## Sparse reconstruction
+
+```sh
+uv run phone3d sparse out/synth --window 5
+```
+
+places all photos in one model and writes a coloured point cloud (`sparse.ply`). `--window 5`
+only matches photos up to five apart in shooting order; leave it out for unordered photos.
+The command uses the known intrinsics, but not the known poses, and then compares the
+result with the truth. For the 36 views above, on an M1 in about 25 seconds:
+
+| Measure | Median | Worst or 90 % |
+|---|---|---|
+| Camera rotation error | 0.015° | 0.028° worst |
+| Camera position error (cameras 0.55 m from the object) | 0.17 mm | 0.21 mm worst |
+| Distance of the 20214 points to the true surface | 0.29 mm | 1.25 mm for 90 % |
+
+The model has no absolute size. For the comparison it is scaled and moved to fit the known
+camera positions.
