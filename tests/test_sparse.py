@@ -154,3 +154,22 @@ def test_sparse_command(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "photos placed      24 of 24" in text
     assert (tmp_path / "s" / "sparse.ply").stat().st_size > 1000
+
+
+def test_a_plain_photo_is_left_out():
+    cameras = orbit(3, arc_deg=20, width=320, height=240)
+    images = [Scene().render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    images.insert(1, np.full((240, 320, 3), 120, np.uint8))  # a finger on the lens
+    model = reconstruct(images, cameras[0].K)
+    assert model.photos.tolist() == [0, 2, 3]
+
+
+def test_commands_say_what_is_missing(tmp_path, capsys):
+    for command in ("pairs", "sparse", "mesh"):
+        with pytest.raises(SystemExit):
+            main([command, str(tmp_path)])
+        assert "cameras.json" in capsys.readouterr().err
+    main(["synth", str(tmp_path / "s"), "--views", "1", "--width", "160", "--height", "120"])
+    with pytest.raises(SystemExit):
+        main(["sparse", str(tmp_path / "s")])
+    assert "overlap" in capsys.readouterr().err

@@ -56,11 +56,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     frames.add_argument("source", type=Path, help="a video, or a folder with photos")
     frames.add_argument("folder", type=Path, help="output folder, new or empty")
     args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (FileExistsError, FileNotFoundError, ValueError) as error:
+        parser.error(str(error))
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "frames":
-        try:
-            return _frames(args.source, args.folder)
-        except (FileExistsError, ValueError) as error:
-            parser.error(str(error))
+        return _frames(args.source, args.folder)
     if args.command == "mesh":
         out = args.out or args.folder / "mesh.ply"
         return _mesh(args.folder, args.window, args.resolution, out)
@@ -69,10 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "pairs":
         return _pairs(args.folder, args.steps)
     cameras = orbit(args.views, width=args.width, height=args.height)
-    try:
-        write_synthetic(args.folder, Scene(), cameras, args.noise)
-    except FileExistsError as error:
-        parser.error(str(error))
+    write_synthetic(args.folder, Scene(), cameras, args.noise)
     print(f"{args.views} views written to {args.folder}")
     return 0
 

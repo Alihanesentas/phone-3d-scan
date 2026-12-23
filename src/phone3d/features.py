@@ -31,7 +31,7 @@ def detect(image: np.ndarray, max_features: int = MAX_FEATURES) -> Features:
     # Without precise upscaling OpenCV places every feature a constant part of a pixel off.
     sift = cv2.SIFT_create(nfeatures=max_features, enable_precise_upscale=True)
     points, descriptors = sift.detectAndCompute(grey, None)
-    if descriptors is None:
+    if descriptors is None or not points:  # nothing but plain colour
         return Features(np.zeros((0, 2)), np.zeros((0, 128), np.float32))
     order = np.argsort([-p.response for p in points], kind="stable")
     pixels = np.array([p.pt for p in points], dtype=float)[order]
