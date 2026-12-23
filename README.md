@@ -63,7 +63,7 @@ uv run phone3d sparse out/synth --window 5
 places all photos in one model and writes a coloured point cloud (`sparse.ply`). `--window 5`
 only matches photos up to five apart in shooting order; leave it out for unordered photos.
 The command uses the known intrinsics, but not the known poses, and then compares the
-result with the truth. For the 36 views above, on an M1 in about 25 seconds:
+result with the truth. For the 36 views above, on an M1 in about 15 seconds:
 
 | Measure | Median | Worst or 90 % |
 |---|---|---|
@@ -86,7 +86,7 @@ and `mesh.html`, a page that shows the mesh in any browser without a server or i
 
 ![Reconstruction of the synthetic scene](docs/images/mesh.jpg)
 
-For the 36 views above, on an M1 in about 45 seconds including the sparse step:
+For the 36 views above, on an M1 in about 50 seconds including the sparse step:
 
 | Measure | Value |
 |---|---|
