@@ -8,6 +8,7 @@ connection is not encrypted, so use it at home and not in a public Wi-Fi.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import secrets
@@ -50,6 +51,7 @@ class Scan:
         self.folder, self._engine = folder, engine
         self._lock = threading.Lock()
         self._photos: list[Path] = []
+        self._known: set[bytes] = set()  # digests of the photos
         self._state, self._message = "collecting", ""
         self._warnings: list[str] = []
 
@@ -68,10 +70,17 @@ class Scan:
         return self.status()["state"] == "running"
 
     def add(self, data: bytes) -> None:
-        """Keep a photo if it is a JPEG of a reasonable size."""
+        """Keep a photo if it is a JPEG of a reasonable size.
+
+        A photo that is already here is ignored: when adding to a scan it is easy to choose
+        some of the old ones again.
+        """
+        digest = hashlib.sha256(data).digest()
         with self._lock:
             if self._state != "collecting":
                 raise Refused(HTTPStatus.CONFLICT, "this scan has already started")
+            if digest in self._known:
+                return
             if len(self._photos) >= MAX_PHOTOS:
                 raise Refused(HTTPStatus.CONFLICT, f"{MAX_PHOTOS} photos are the limit")
             path = self.folder / "images" / f"{len(self._photos):04d}.jpg"
@@ -87,6 +96,7 @@ class Scan:
                 path.unlink()
                 raise Refused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the photo has too many pixels")
             self._photos.append(path)
+            self._known.add(digest)
 
     def start(self) -> None:
         """Build the model in the background."""
@@ -95,8 +105,15 @@ class Scan:
                 raise Refused(HTTPStatus.CONFLICT, "this scan has already started")
             if len(self._photos) < 2:
                 raise Refused(HTTPStatus.CONFLICT, "add photos first")
-            self._state, self._message = "running", "starting"
+            self._state, self._message, self._warnings = "running", "starting", []
         threading.Thread(target=self._run, daemon=True).start()
+
+    def reopen(self) -> None:
+        """Take more photos for a scan that is over; the ones it has stay."""
+        with self._lock:
+            if self._state == "running":
+                raise Refused(HTTPStatus.CONFLICT, "the model is still being built")
+            self._state, self._message = "collecting", ""
 
     def _run(self) -> None:
         try:
@@ -175,6 +192,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self.server.scan.add(data)
                 case "/start":
                     self.server.scan.start()
+                case "/more":
+                    self.server.scan.reopen()
                 case "/new":
                     self.server.renew()
                 case _:

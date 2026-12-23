@@ -9,10 +9,10 @@ import pytest
 from phone3d.phone import MAX_BYTES, PAGE, Server, local_address
 
 
-def _jpeg(width=40, height=30) -> bytes:
-    """Headers of a JPEG, which is all the server looks at."""
+def _jpeg(width=40, height=30, number=0) -> bytes:
+    """Headers of a JPEG, which is all the server looks at, and a number to tell them apart."""
     size = struct.pack(">HBHHB", 8, 8, height, width, 0)
-    return b"\xff\xd8\xff\xc0" + size + b"\xff\xda"
+    return b"\xff\xd8\xff\xc0" + size + b"\xff\xda" + bytes([number])
 
 
 class Phone:
@@ -72,7 +72,7 @@ def test_whole_scan(open_phone):
     assert phone.ask("GET", "/")[1] == PAGE.read_bytes()
     assert phone.ask("GET", "/model.glb")[0] == 404
     for count in (1, 2):
-        assert phone.ask("POST", "/photos", _jpeg())[1]["photos"] == count
+        assert phone.ask("POST", "/photos", _jpeg(number=count))[1]["photos"] == count
     assert phone.ask("POST", "/start")[0] == 200
     status = phone.wait()
     assert status == {
@@ -134,20 +134,46 @@ def test_too_large_upload_is_not_read(open_phone):
 def test_number_of_photos_is_limited(open_phone, monkeypatch):
     monkeypatch.setattr("phone3d.phone.MAX_PHOTOS", 2)
     phone = open_phone()
-    assert [phone.ask("POST", "/photos", _jpeg())[0] for _ in range(3)] == [200, 200, 409]
+    answers = [phone.ask("POST", "/photos", _jpeg(number=i))[0] for i in range(3)]
+    assert answers == [200, 200, 409]
 
 
 def test_wrong_order_of_steps(open_phone):
     go_on = threading.Event()
     phone = open_phone(lambda photos, folder, log: str(go_on.wait(10)))
     assert phone.ask("POST", "/start")[1]["error"] == "add photos first"
-    phone.ask("POST", "/photos", _jpeg())
-    phone.ask("POST", "/photos", _jpeg())
+    phone.ask("POST", "/photos", _jpeg(number=1))
+    phone.ask("POST", "/photos", _jpeg(number=2))
     phone.ask("POST", "/start")
-    for path in ("/photos", "/start", "/new"):
+    for path in ("/photos", "/start", "/more", "/new"):
         assert phone.ask("POST", path, _jpeg())[0] == 409
     go_on.set()
     assert phone.wait()["state"] == "done"
+
+
+def test_add_photos_to_a_finished_scan(open_phone):
+    runs = []
+
+    def engine(photos, folder, log):
+        runs.append(len(photos))
+        log("warning: gap")
+        if len(photos) < 3:
+            raise ValueError("no overlap")
+        (folder / "model.glb").write_bytes(b"glTF")
+        return "done"
+
+    phone = open_phone(engine)
+    phone.ask("POST", "/photos", _jpeg(number=1))
+    phone.ask("POST", "/photos", _jpeg(number=2))
+    phone.ask("POST", "/start")
+    assert phone.wait()["state"] == "failed"
+    status = phone.ask("POST", "/more")[1]
+    assert (status["state"], status["photos"]) == ("collecting", 2)
+    assert phone.ask("POST", "/photos", _jpeg(number=2))[1]["photos"] == 2  # chosen again
+    assert phone.ask("POST", "/photos", _jpeg(number=3))[1]["photos"] == 3
+    phone.ask("POST", "/start")
+    status = phone.wait()
+    assert (status["state"], status["warnings"], runs) == ("done", ["gap"], [2, 3])
 
 
 @pytest.mark.parametrize(
@@ -159,8 +185,8 @@ def test_failed_scan(open_phone, error, message):
         raise error
 
     phone = open_phone(engine)
-    phone.ask("POST", "/photos", _jpeg())
-    phone.ask("POST", "/photos", _jpeg())
+    phone.ask("POST", "/photos", _jpeg(number=1))
+    phone.ask("POST", "/photos", _jpeg(number=2))
     phone.ask("POST", "/start")
     status = phone.wait()
     assert status["state"] == "failed"

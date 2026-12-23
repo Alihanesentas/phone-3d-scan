@@ -58,11 +58,12 @@
 
 <section id="failed" hidden>
   <p class="error" id="reason"></p>
-  <p>Try again with more photos that overlap more, in even light.</p>
+  <p>Add photos from the sides that are missing, so that neighbours overlap more.</p>
 </section>
 
 <ul class="note" id="warnings" hidden></ul>
 <p class="error" id="error" role="alert" hidden></p>
+<button id="more" hidden>Add photos to this scan</button>
 <button id="again" hidden>New scan</button>
 
 <script>
@@ -89,7 +90,7 @@ function fail(message) {
 
 function show(status) {
   for (const id of ["collecting", "running", "done", "failed"]) $(id).hidden = id !== status.state;
-  $("again").hidden = !["done", "failed"].includes(status.state);
+  $("more").hidden = $("again").hidden = !["done", "failed"].includes(status.state);
   $("count").textContent = status.photos ? `${status.photos} photos on the computer` : "";
   $("start").disabled = uploading || status.photos < 2;
   $("step").textContent = $("reason").textContent = $("summary").textContent = status.message;
@@ -152,10 +153,12 @@ $("files").onchange = async () => {
   fail(problems.slice(0, 3).join("\n") + (problems.length > 3 ? ` (${problems.length} photos)` : ""));
 };
 $("start").onclick = () => act("/start");
-$("again").onclick = () => {
-  URL.revokeObjectURL($("view").src);
-  act("/new");
-};
+for (const [button, path] of [["more", "/more"], ["again", "/new"]]) {
+  $(button).onclick = () => {
+    URL.revokeObjectURL($("view").src);
+    return act(path);
+  };
+}
 $("save").onclick = () => {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(model);
