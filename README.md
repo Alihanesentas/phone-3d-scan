@@ -96,3 +96,16 @@ For the 36 views above, on an M1 in about 45 seconds including the sparse step:
 Voxels are 4.4 mm here, so edges come out rounded; `--resolution` (default 160 voxels on
 the longest side) makes them smaller. The mesh has no underside and is open where no photo
 looks, such as under the ball. Plain surfaces without texture get no depth and leave holes.
+
+## Your own photos
+
+[How to film an object](docs/capture-guide.md) explains light, camera settings and the walk
+around the object. Then choose the frames from the video or a folder with photos:
+
+```sh
+uv run phone3d frames walk.mov out/scan
+```
+
+It picks sharp frames with even steps and enough overlap, and lists the places to film again.
+This was tested on rendered pictures with added blur, not yet on a real phone video. The next
+steps still need a `cameras.json` with the camera's focal length.

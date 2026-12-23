@@ -1,0 +1,203 @@
+"""Pick the photos for a scan from a video or a folder: sharp, evenly spaced, overlapping.
+
+Points are followed from the last chosen frame. Once the picture has moved far enough,
+the sharpest of the next frames is chosen. The step is measured in the picture, not in
+degrees: without a reconstruction the angle between two frames is unknown.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+SMALL_WIDTH = 640
+"""Frames are compared at this width."""
+LOOKS_PER_S = 10.0
+"""Video frames are looked at in groups; the sharpest of each group stands for it."""
+MIN_STEP = 0.04
+"""Smallest movement between chosen frames (median of the points), share of the width."""
+MAX_STEP = 0.08
+MIN_KEPT = 0.35
+"""Share of the points that must survive between chosen frames to count as overlap."""
+BLURRY = 0.5
+"""Sharpness below this share of the usual value nearby counts as blurred."""
+
+PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
+
+
+@dataclass(frozen=True, eq=False)
+class Frame:
+    name: str
+    image: np.ndarray  # BGR, full size
+
+
+@dataclass(frozen=True)
+class Choice:
+    name: str
+    step: float  # movement since the last chosen frame, share of the width; NaN after a gap
+    overlap: float  # share of the points of the last chosen frame that are still visible
+    blurred: bool
+    gap: bool  # no reliable overlap with the last chosen frame
+
+
+@dataclass
+class Report:
+    looked_at: int = 0
+    choices: list[Choice] = field(default_factory=list)
+
+    def problems(self) -> list[str]:
+        """What to film again, in plain words."""
+        found = []
+        for before, choice in zip([None, *self.choices], self.choices, strict=False):
+            if choice.gap:
+                found.append(f"no overlap between {before.name} and {choice.name}: film it again")
+            if choice.blurred:
+                found.append(f"{choice.name} is blurred: move more slowly or add light")
+        return found
+
+
+def read_frames(source: str | Path) -> Iterator[Frame]:
+    """Photos of a folder in name order, or the sharpest frame of every tenth of a second
+    of a video."""
+    source = Path(source)
+    if source.is_dir():
+        paths = sorted(p for p in source.iterdir() if p.suffix.lower() in PHOTO_TYPES)
+        if not paths:
+            raise ValueError(f"no photos in {source} (HEIC photos must be exported as JPEG)")
+        for path in paths:
+            image = cv2.imread(str(path))
+            if image is None:
+                raise ValueError(f"cannot read {path}")
+            yield Frame(path.stem, image)
+        return
+    video = cv2.VideoCapture(str(source))
+    try:
+        if not video.isOpened():
+            raise ValueError(f"cannot read {source}")
+        rate = video.get(cv2.CAP_PROP_FPS)
+        group = max(round(rate / LOOKS_PER_S), 1) if 1 <= rate <= 1000 else 3
+        best, best_sharpness, i = None, -1.0, 0
+        while True:
+            more, image = video.read()
+            if more:
+                value = sharpness(_small(image))
+                if value > best_sharpness:
+                    best, best_sharpness = Frame(f"frame_{i:06d}", image), value
+                i += 1
+            if best is not None and (not more or i % group == 0):
+                yield best
+                best, best_sharpness = None, -1.0
+            if not more:
+                return
+    finally:
+        video.release()
+
+
+def sharpness(grey: np.ndarray) -> float:
+    """Variance of the Laplacian: only comparable between pictures of the same thing."""
+    return float(cv2.Laplacian(cv2.GaussianBlur(grey, (3, 3), 0), cv2.CV_32F).var())
+
+
+def _small(image: np.ndarray) -> np.ndarray:
+    grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    scale = SMALL_WIDTH / grey.shape[1]
+    if scale >= 1:
+        return grey
+    return cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+
+class _Track:
+    """Points of one frame, followed through the frames after it."""
+
+    def __init__(self, grey: np.ndarray) -> None:
+        points = cv2.goodFeaturesToTrack(grey, maxCorners=600, qualityLevel=0.01, minDistance=8)
+        self.start = np.zeros((0, 2), np.float32) if points is None else points.reshape(-1, 2)
+        self.now = self.start.copy()
+        self.count = len(self.start)
+        self.grey = grey
+
+    def follow(self, grey: np.ndarray) -> None:
+        if len(self.now) and grey.shape == self.grey.shape:
+            options = {"winSize": (21, 21), "maxLevel": 4}
+            there, ok, _ = cv2.calcOpticalFlowPyrLK(self.grey, grey, self.now, None, **options)
+            back, ok_back, _ = cv2.calcOpticalFlowPyrLK(grey, self.grey, there, None, **options)
+            good = (ok.ravel() == 1) & (ok_back.ravel() == 1)
+            good &= np.linalg.norm(back - self.now, axis=1) < 1.0
+            good &= np.all((there >= 0) & (there < grey.shape[::-1]), axis=1)
+            self.start, self.now = self.start[good], there[good]
+        else:
+            self.start, self.now = self.start[:0], self.now[:0]
+        self.grey = grey
+
+    @property
+    def overlap(self) -> float:
+        return len(self.now) / self.count if self.count else 0.0
+
+    @property
+    def step(self) -> float:
+        if not len(self.now):
+            return float("nan")
+        moved = np.linalg.norm(self.now - self.start, axis=1)
+        return float(np.median(moved)) / self.grey.shape[1]
+
+
+@dataclass(eq=False)
+class _Candidate:
+    frame: Frame
+    grey: np.ndarray
+    value: float  # sharpness relative to the frames before it
+    step: float
+    overlap: float
+    after: list[np.ndarray] = field(default_factory=list)  # frames seen since
+
+
+def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
+    """Yield the chosen frames and note them in ``report``."""
+    recent: deque[float] = deque(maxlen=15)
+    track: _Track | None = None
+    best: _Candidate | None = None
+
+    def choose(candidate: _Candidate, gap: bool = False) -> Frame:
+        nonlocal track, best
+        report.choices.append(
+            Choice(
+                candidate.frame.name,
+                float("nan") if gap else candidate.step,
+                candidate.overlap,
+                candidate.value < BLURRY,
+                gap,
+            )
+        )
+        track, best = _Track(candidate.grey), None
+        for grey in candidate.after:
+            track.follow(grey)
+        return candidate.frame
+
+    for frame in frames:
+        report.looked_at += 1
+        grey = _small(frame.image)
+        now = sharpness(grey)
+        recent.append(now)
+        value = now / max(float(np.median(recent)), 1e-9)
+        if track is None:
+            yield choose(_Candidate(frame, grey, value, 0.0, 1.0))
+            continue
+        track.follow(grey)
+        lost = track.overlap < MIN_KEPT
+        if best is not None:
+            best.after.append(grey)
+        if best is not None and (lost or track.step > MAX_STEP):
+            yield choose(best)
+            # The frame at hand may already be a full step after the one just chosen.
+            lost = track.overlap < MIN_KEPT
+        if lost:
+            yield choose(_Candidate(frame, grey, value, track.step, track.overlap), gap=True)
+        elif track.step >= MIN_STEP and (best is None or value > best.value):
+            best = _Candidate(frame, grey, value, track.step, track.overlap)
+    if best is not None:
+        yield choose(best)

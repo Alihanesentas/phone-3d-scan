@@ -7,6 +7,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -14,6 +15,7 @@ from phone3d.camera import orbit
 from phone3d.dataset import read_cameras, read_image, write_synthetic
 from phone3d.dense import depth_maps
 from phone3d.features import detect, match
+from phone3d.frames import Report, read_frames, select
 from phone3d.mesh import bounds_of, fuse, keep_large_parts
 from phone3d.ply import write_ply
 from phone3d.pose import (
@@ -49,7 +51,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     dense.add_argument("--window", type=int, help="only match photos up to this many apart")
     dense.add_argument("--resolution", type=int, default=160, help="voxels on the longest side")
     dense.add_argument("--out", type=Path, help="default: <folder>/mesh.ply and mesh.html")
+    frames = commands.add_parser("frames", help="choose the photos for a scan from a video")
+    frames.add_argument("source", type=Path, help="a video, or a folder with photos")
+    frames.add_argument("folder", type=Path, help="output folder, new or empty")
     args = parser.parse_args(argv)
+    if args.command == "frames":
+        try:
+            return _frames(args.source, args.folder)
+        except (FileExistsError, ValueError) as error:
+            parser.error(str(error))
     if args.command == "mesh":
         out = args.out or args.folder / "mesh.ply"
         return _mesh(args.folder, args.window, args.resolution, out)
@@ -63,6 +73,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as error:
         parser.error(str(error))
     print(f"{args.views} views written to {args.folder}")
+    return 0
+
+
+def _frames(source: Path, folder: Path) -> int:
+    """Write the chosen frames to ``folder/images`` and say what to film again."""
+    if folder.exists() and any(folder.iterdir()):
+        raise FileExistsError(f"{folder} is not empty")
+    report = Report()
+    for frame in select(read_frames(source), report):
+        (folder / "images").mkdir(parents=True, exist_ok=True)
+        path = folder / "images" / f"{frame.name}.jpg"
+        if not cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+            raise ValueError(f"cannot write {path}")
+    if not report.choices:
+        raise ValueError(f"no frames in {source}")
+    print(f"{len(report.choices)} of {report.looked_at} frames chosen, in {folder / 'images'}")
+    problems = report.problems()
+    print("\n".join(problems) if problems else "All neighbours overlap and none is blurred.")
     return 0
 
 

@@ -1,0 +1,106 @@
+import cv2
+import numpy as np
+import pytest
+
+from phone3d.camera import orbit
+from phone3d.cli import main
+from phone3d.frames import Frame, Report, read_frames, select, sharpness
+from phone3d.synthetic import Scene
+
+STEP_DEG = 1.5
+
+
+@pytest.fixture(scope="module")
+def walk():
+    """A slow walk: 41 pictures, 1.5° apart."""
+    scene = Scene()
+    cameras = orbit(41, arc_deg=40 * STEP_DEG, width=320, height=240)
+    return [
+        scene.render(c, samples=1, noise=2.0, seed=i)[0][..., ::-1] for i, c in enumerate(cameras)
+    ]
+
+
+def _shake(image, length=15):
+    kernel = np.zeros((length, length), np.float32)
+    kernel[length // 2] = 1 / length
+    return cv2.filter2D(image, -1, kernel)
+
+
+def _choose(images):
+    report = Report()
+    frames = [Frame(str(i), image) for i, image in enumerate(images)]
+    chosen = [int(frame.name) for frame in select(frames, report)]
+    assert [int(c.name) for c in report.choices] == chosen
+    return chosen, report
+
+
+def test_steps_are_even_and_overlap(walk):
+    chosen, report = _choose(walk)
+    steps = np.diff(chosen) * STEP_DEG
+    assert chosen[0] == 0 and chosen[-1] >= 34
+    assert steps.min() >= 3 and steps.max() <= 20
+    assert not report.problems()
+    assert report.looked_at == 41
+
+
+def test_blurred_frames_are_avoided(walk):
+    blurred = set(range(1, 41)) - set(range(0, 41, 4))
+    chosen, report = _choose([_shake(x) if i in blurred else x for i, x in enumerate(walk)])
+    assert not blurred & set(chosen)
+    assert not report.problems()
+
+
+def test_a_standing_camera_gives_one_frame(walk):
+    assert _choose([walk[0]] * 20)[0] == [0]
+
+
+def test_a_jump_is_reported(walk):
+    rng = np.random.default_rng(0)
+    other = cv2.resize(rng.integers(0, 255, (30, 40, 3), np.uint8), (320, 240))
+    chosen, report = _choose([*walk[:6], other])
+    assert chosen[-1] == 6
+    assert report.choices[-1].gap and np.isnan(report.choices[-1].step)
+    assert any("no overlap" in line for line in report.problems())
+
+
+def test_a_long_blurred_stretch_is_reported(walk):
+    _, report = _choose([_shake(x) if 14 <= i <= 21 else x for i, x in enumerate(walk)])
+    names = [int(c.name) for c in report.choices if c.blurred]
+    if names:  # a frame inside the stretch was needed to keep the overlap
+        assert all(14 <= n <= 21 for n in names)
+        assert any("blurred" in line for line in report.problems())
+
+
+def test_sharpness_falls_with_blur(walk):
+    grey = cv2.cvtColor(walk[0], cv2.COLOR_BGR2GRAY)
+    assert sharpness(_shake(grey)) < 0.5 * sharpness(grey)
+
+
+def test_plain_pictures_do_not_crash():
+    plain = np.full((120, 160, 3), 100, np.uint8)
+    chosen, report = _choose([plain, plain])
+    assert chosen == [0, 1] and report.choices[1].gap
+
+
+def test_video_and_folder_commands(walk, tmp_path, capsys):
+    path = tmp_path / "walk.avi"
+    video = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (320, 240))
+    for image in walk:
+        for blur in (True, False, True):  # only the middle frame of each group is sharp
+            video.write(_shake(image) if blur else image)
+    video.release()
+    assert [int(f.name[6:]) % 3 for f in read_frames(path)] == [1] * 41
+    out = tmp_path / "scan"
+    assert main(["frames", str(path), str(out)]) == 0
+    text = capsys.readouterr().out
+    written = sorted((out / "images").iterdir())
+    assert f"{len(written)} of 41 frames chosen" in text
+    assert cv2.imread(str(written[0])).shape == (240, 320, 3)
+    assert main(["frames", str(out / "images"), str(tmp_path / "again")]) == 0
+    with pytest.raises(SystemExit):
+        main(["frames", str(path), str(out)])  # not empty
+    with pytest.raises(SystemExit):
+        main(["frames", str(tmp_path / "missing.mov"), str(tmp_path / "x")])
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(SystemExit):
+        main(["frames", str(tmp_path / "empty"), str(tmp_path / "x")])
