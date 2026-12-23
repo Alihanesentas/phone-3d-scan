@@ -31,26 +31,33 @@ from phone3d.synthetic import Scene
 from phone3d.viewer import write_viewer
 
 
+def _count(text: str) -> int:
+    """A whole number of at least 1. Later steps would only fail after minutes of work."""
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
+    return int(text)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="phone3d", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     synth = commands.add_parser("synth", help="render the synthetic scene with known cameras")
     synth.add_argument("folder", type=Path, help="output folder, new or empty")
-    synth.add_argument("--views", type=int, default=24)
-    synth.add_argument("--width", type=int, default=640)
-    synth.add_argument("--height", type=int, default=480)
+    synth.add_argument("--views", type=_count, default=24)
+    synth.add_argument("--width", type=_count, default=640)
+    synth.add_argument("--height", type=_count, default=480)
     synth.add_argument("--noise", type=float, default=1.0, help="sensor noise in grey levels")
     pairs = commands.add_parser("pairs", help="pose errors between photos with known cameras")
     pairs.add_argument("folder", type=Path, help="folder written by synth")
-    pairs.add_argument("--steps", type=int, default=5, help="largest distance between photos")
+    pairs.add_argument("--steps", type=_count, default=5, help="largest distance between photos")
     sparse = commands.add_parser("sparse", help="camera poses and a point cloud from photos")
     sparse.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
-    sparse.add_argument("--window", type=int, help="only match photos up to this many apart")
+    sparse.add_argument("--window", type=_count, help="only match photos up to this many apart")
     sparse.add_argument("--out", type=Path, help="default: <folder>/sparse.ply")
     dense = commands.add_parser("mesh", help="a coloured surface and a page to look at it")
     dense.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
-    dense.add_argument("--window", type=int, help="only match photos up to this many apart")
-    dense.add_argument("--resolution", type=int, default=160, help="voxels on the longest side")
+    dense.add_argument("--window", type=_count, help="only match photos up to this many apart")
+    dense.add_argument("--resolution", type=_count, default=160, help="voxels on the longest side")
     dense.add_argument("--out", type=Path, help="default: <folder>/mesh.ply and mesh.html")
     frames = commands.add_parser("frames", help="choose the photos for a scan from a video")
     frames.add_argument("source", type=Path, help="a video, or a folder with photos")

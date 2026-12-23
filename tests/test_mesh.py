@@ -164,3 +164,20 @@ def test_mesh_command_keeps_the_page_and_the_model_apart(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["mesh", str(tmp_path), "--out", str(tmp_path / "cup.html")])
     assert "next to it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["mesh", "scan", "--resolution", "0"],
+        ["mesh", "scan", "--window", "0"],
+        ["sparse", "scan", "--window", "-1"],
+        ["pairs", "scan", "--steps", "0"],
+        ["synth", "scan", "--width", "0"],
+        ["synth", "scan", "--views", "many"],
+    ],
+)
+def test_numbers_without_a_meaning_are_refused_at_once(args, capsys):
+    with pytest.raises(SystemExit):
+        main(args)
+    assert f"argument {args[2]}: " in capsys.readouterr().err
