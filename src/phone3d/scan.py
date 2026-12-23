@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from phone3d.coverage import advice
 from phone3d.dense import depth_maps
 from phone3d.exif import read_photo, warnings
 from phone3d.export import Model, write_glb
@@ -48,6 +49,8 @@ def scan_photos(paths: Sequence[Path], folder: Path, log: Callable[[str], None])
         K.append(_intrinsics(photo.focal_pixels * scale, image))
     model = upright(reconstruct(images, np.stack(K), log=log))
     log(f"{len(model.photos)} of {len(paths)} photos placed, looking for the surface")
+    for line in advice(model, len(paths)):
+        log(f"warning: {line}")
     maps = depth_maps(model, images, log=log)
     mesh = keep_large_parts(fuse(maps, *bounds_of(maps)))
     if not len(mesh.faces):
