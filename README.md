@@ -2,8 +2,8 @@
 
 Build 3D models from photos taken with a phone.
 
-Status: early. Camera poses and a sparse point cloud work on a synthetic scene. There is no
-dense surface yet, and real photos have not been tried. The approach is described in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
+Status: early. Photos to coloured mesh works on a synthetic scene. Real photos have not been
+tried. The approach is described in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
 
 ## Setup
 
@@ -73,3 +73,26 @@ result with the truth. For the 36 views above, on an M1 in about 25 seconds:
 
 The model has no absolute size. For the comparison it is scaled and moved to fit the known
 camera positions.
+
+## Mesh
+
+```sh
+uv run phone3d mesh out/synth --window 5
+```
+
+computes a depth map for every photo (plane sweep stereo), keeps the depths that other
+photos confirm, fuses them in a voxel grid and extracts the surface. It writes `mesh.ply`
+and `mesh.html`, a page that shows the mesh in any browser without a server or internet.
+
+![Reconstruction of the synthetic scene](docs/images/mesh.jpg)
+
+For the 36 views above, on an M1 in about 45 seconds including the sparse step:
+
+| Measure | Value |
+|---|---|
+| Distance of the mesh to the true surface | 0.22 mm median, 1.44 mm for 95 % |
+| True surface with mesh within two voxels (8.9 mm) | 100 % |
+
+Voxels are 4.4 mm here, so edges come out rounded; `--resolution` (default 160 voxels on
+the longest side) makes them smaller. The mesh has no underside and is open where no photo
+looks, such as under the ball. Plain surfaces without texture get no depth and leave holes.

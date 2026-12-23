@@ -8,10 +8,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from phone3d.camera import orbit
 from phone3d.dataset import read_cameras, read_image, write_synthetic
+from phone3d.dense import depth_maps
 from phone3d.features import detect, match
+from phone3d.mesh import bounds_of, fuse, keep_large_parts
 from phone3d.ply import write_ply
 from phone3d.pose import (
     PoseError,
@@ -22,6 +25,7 @@ from phone3d.pose import (
 )
 from phone3d.sparse import align, reconstruct, transformed
 from phone3d.synthetic import Scene
+from phone3d.viewer import write_viewer
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -40,7 +44,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     sparse.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
     sparse.add_argument("--window", type=int, help="only match photos up to this many apart")
     sparse.add_argument("--out", type=Path, help="default: <folder>/sparse.ply")
+    dense = commands.add_parser("mesh", help="a coloured surface and a page to look at it")
+    dense.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
+    dense.add_argument("--window", type=int, help="only match photos up to this many apart")
+    dense.add_argument("--resolution", type=int, default=160, help="voxels on the longest side")
+    dense.add_argument("--out", type=Path, help="default: <folder>/mesh.ply and mesh.html")
     args = parser.parse_args(argv)
+    if args.command == "mesh":
+        out = args.out or args.folder / "mesh.ply"
+        return _mesh(args.folder, args.window, args.resolution, out)
     if args.command == "sparse":
         return _sparse(args.folder, args.window, args.out or args.folder / "sparse.ply")
     if args.command == "pairs":
@@ -89,11 +101,8 @@ def _pairs(folder: Path, steps: int) -> int:
     return 0
 
 
-def _sparse(folder: Path, window: int | None, out: Path) -> int:
-    """Reconstruct, compare the result with the known cameras and scene, write a PLY.
-
-    Only the intrinsics of the known cameras are used for the reconstruction.
-    """
+def _reconstruct(folder: Path, window: int | None):
+    """Reconstruct from the photos and their intrinsics, moved into the true world."""
     cameras = read_cameras(folder)
     names = sorted(cameras)
     images = [read_image(folder, name) for name in names]
@@ -101,12 +110,52 @@ def _sparse(folder: Path, window: int | None, out: Path) -> int:
     model = reconstruct(images, K, window, log=print)
     truth = [cameras[names[i]] for i in model.photos]
     centres = np.stack([c.centre for c in truth])
-    model = transformed(model, *align(model.centres, centres))
+    return transformed(model, *align(model.centres, centres)), images, truth
+
+
+def _mesh(folder: Path, window: int | None, resolution: int, out: Path) -> int:
+    """Build the surface, compare it with the true scene, write a PLY and a viewer page."""
+    model, images, truth = _reconstruct(folder, window)
+    maps = depth_maps(model, images, log=print)
+    low, high = bounds_of(maps)
+    mesh = keep_large_parts(fuse(maps, low, high, resolution))
+    write_ply(out, mesh.vertices, mesh.colours, mesh.faces)
+    page = out.with_suffix(".html")
+    write_viewer(page, mesh, title=folder.name)
+    error = np.abs(Scene().distance(mesh.vertices)) * 1000
+    # Completeness: true surface points in the box that at least three photos see.
+    wanted = []
+    for camera in truth[:: max(len(truth) // 8, 1)]:
+        x, y = np.meshgrid(np.arange(0, camera.width, 8), np.arange(0, camera.height, 8))
+        pixel = np.stack([x.ravel(), y.ravel()], axis=1).astype(float)
+        depth = Scene().depth(camera, pixel)
+        points = camera.centre + depth[depth > 0, None] * camera.rays(pixel[depth > 0])
+        wanted.append(points[np.all((points > low) & (points < high), axis=1)])
+    gap = cKDTree(mesh.vertices).query(np.concatenate(wanted))[0] * 1000
+    voxel = np.max(high - low) / resolution * 1000
+    print(f"mesh               {len(mesh.vertices)} vertices, {len(mesh.faces)} triangles")
+    print(f"voxel              {voxel:.2f} mm")
+    print(
+        f"mesh to surface    {np.median(error):.3f} mm median, "
+        f"{np.percentile(error, 95):.3f} mm for 95 %"
+    )
+    print(f"surface covered    {np.mean(gap < 2 * voxel):.1%} within two voxels")
+    print(f"written to {out} and {page}")
+    return 0
+
+
+def _sparse(folder: Path, window: int | None, out: Path) -> int:
+    """Reconstruct, compare the result with the known cameras and scene, write a PLY.
+
+    Only the intrinsics of the known cameras are used for the reconstruction.
+    """
+    model, images, truth = _reconstruct(folder, window)
+    centres = np.stack([c.centre for c in truth])
     write_ply(out, model.points, model.colours)
     turn = [rotation_error_deg(R, c.R) for R, c in zip(model.R, truth, strict=True)]
     shift = np.linalg.norm(model.centres - centres, axis=1) * 1000
     surface = np.abs(Scene().distance(model.points)) * 1000
-    print(f"photos placed      {len(model.photos)} of {len(names)}")
+    print(f"photos placed      {len(model.photos)} of {len(images)}")
     print(f"points             {len(model.points)}")
     print(f"reprojection       {np.median(model.errors_px()):.3f} px median")
     print(f"camera rotation    {np.median(turn):.4f}° median, {np.max(turn):.4f}° worst")
