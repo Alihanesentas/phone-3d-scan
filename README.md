@@ -86,7 +86,7 @@ and `mesh.html`, a page that shows the mesh in any browser without a server or i
 
 ![Reconstruction of the synthetic scene](docs/images/mesh.jpg)
 
-For the 36 views above, on an M1 in about 50 seconds including the sparse step:
+For the 36 views above, on an M1 in about 40 seconds including the sparse step:
 
 | Measure | Value |
 |---|---|
