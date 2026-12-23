@@ -67,6 +67,8 @@ def _run(args: argparse.Namespace) -> int:
         return _frames(args.source, args.folder)
     if args.command == "mesh":
         out = args.out or args.folder / "mesh.ply"
+        if out.suffix.lower() == ".html":
+            raise ValueError("--out names the .ply file; the page is written next to it")
         return _mesh(args.folder, args.window, args.resolution, out)
     if args.command == "sparse":
         return _sparse(args.folder, args.window, args.out or args.folder / "sparse.ply")

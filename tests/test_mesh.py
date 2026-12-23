@@ -158,3 +158,9 @@ def test_mesh_command(tmp_path, capsys):
     main(["mesh", out, "--window", "2", "--resolution", "60"])
     assert "mesh to surface" in capsys.readouterr().out
     assert (tmp_path / "s" / "mesh.ply").exists() and (tmp_path / "s" / "mesh.html").exists()
+
+
+def test_mesh_command_keeps_the_page_and_the_model_apart(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main(["mesh", str(tmp_path), "--out", str(tmp_path / "cup.html")])
+    assert "next to it" in capsys.readouterr().err
