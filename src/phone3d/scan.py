@@ -1,0 +1,86 @@
+"""From a set of phone photos to a model that can be shown on the phone."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from phone3d.dense import depth_maps
+from phone3d.exif import read_photo, warnings
+from phone3d.export import Model, write_glb
+from phone3d.mesh import bounds_of, fuse, keep_large_parts
+from phone3d.ply import write_ply
+from phone3d.sparse import Reconstruction, ReconstructionError, reconstruct, transformed
+from phone3d.viewer import write_viewer
+
+LONG_SIDE = 1200
+"""Photos are reduced to this many pixels, which keeps time and memory within reason."""
+USUAL_FOCAL_35MM = 26.0
+"""Assumed for photos without a focal length: typical for the main camera of a phone."""
+
+
+def scan_photos(paths: Sequence[Path], folder: Path, log: Callable[[str], None]) -> str:
+    """Write the model to ``folder`` as GLB, PLY and a page to look at it; returns a summary.
+
+    Raises:
+        ValueError: the photos cannot be read, do not overlap well enough or show no surface.
+    """
+    photos = {path.name: read_photo(path) for path in paths}
+    for warning in warnings(photos):
+        log(f"warning: {warning}")
+    known = [p.focal_35mm for p in photos.values() if p.focal_35mm is not None]
+    if not known:
+        log(f"warning: assuming a focal length of {USUAL_FOCAL_35MM:.0f} mm (35 mm equivalent)")
+    usual = float(np.median(known)) if known else USUAL_FOCAL_35MM
+    images, K = [], []
+    for path, photo in zip(paths, photos.values(), strict=True):
+        image = cv2.imread(str(path))
+        if image is None:
+            raise ReconstructionError(f"cannot read photo {path.name}")
+        if photo.focal_35mm is None:
+            photo = replace(photo, focal_35mm=usual)
+        image, scale = _reduced(image)
+        images.append(image[..., ::-1].copy())
+        K.append(_intrinsics(photo.focal_pixels * scale, image))
+    model = upright(reconstruct(images, np.stack(K), log=log))
+    log(f"{len(model.photos)} of {len(paths)} photos placed, looking for the surface")
+    maps = depth_maps(model, images, log=log)
+    mesh = keep_large_parts(fuse(maps, *bounds_of(maps)))
+    if not len(mesh.faces):
+        raise ReconstructionError("the photos fit together, but show no surface")
+    write_ply(folder / "model.ply", mesh.vertices, mesh.colours, mesh.faces)
+    write_glb(folder / "model.glb", Model(mesh.vertices, mesh.faces, mesh.colours))
+    write_viewer(folder / "model.html", mesh)
+    return f"{len(mesh.faces)} triangles from {len(model.photos)} of {len(paths)} photos"
+
+
+def upright(model: Reconstruction) -> Reconstruction:
+    """``model`` with z up and its middle at the origin.
+
+    Up is the mean of the upward directions of the photos. For a walk around an object
+    their tilts cancel out.
+    """
+    up = -model.R[:, 1].sum(axis=0)
+    up /= np.linalg.norm(up)
+    side = np.cross(up, np.eye(3)[np.argmin(np.abs(up))])
+    side /= np.linalg.norm(side)
+    R = np.stack([side, np.cross(up, side), up])
+    return transformed(model, 1.0, R, -R @ np.median(model.points, axis=0))
+
+
+def _reduced(image: np.ndarray) -> tuple[np.ndarray, float]:
+    height, width = image.shape[:2]
+    scale = min(1.0, LONG_SIDE / max(height, width))
+    if scale == 1:
+        return image, scale
+    size = round(width * scale), round(height * scale)
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA), scale
+
+
+def _intrinsics(focal: float, image: np.ndarray) -> np.ndarray:
+    height, width = image.shape[:2]
+    return np.array([[focal, 0, (width - 1) / 2], [0, focal, (height - 1) / 2], [0, 0, 1.0]])

@@ -1,0 +1,110 @@
+import http.client
+import json
+import struct
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from phone3d import scan
+from phone3d.camera import orbit
+from phone3d.export import read_ply
+from phone3d.phone import Server, qr_text
+from phone3d.sparse import ReconstructionError, align
+from phone3d.synthetic import Scene
+
+FOCAL_35MM = 30  # what the default field of view of 60° comes to, within 0.1 %
+
+
+def _photo(rgb: np.ndarray, focal: int | None) -> bytes:
+    """A JPEG with the focal length in its metadata, as a phone writes it."""
+    jpeg = cv2.imencode(".jpg", rgb[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
+    if focal is None:
+        return jpeg
+    tiff = b"II" + struct.pack("<HI", 42, 8)
+    tiff += struct.pack("<HHHIII", 1, 0x8769, 4, 1, 26, 0)
+    tiff += struct.pack("<HHHIHHI", 1, 0xA405, 3, 1, focal, 0, 0)
+    exif = b"Exif\0\0" + tiff
+    return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpeg[2:]
+
+
+@pytest.fixture(scope="module")
+def walk():
+    """Cameras all around the scene and their photos."""
+    scene, cameras = Scene(), orbit(16, width=480, height=360)
+    images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    return scene, cameras, images
+
+
+def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
+    scene, cameras, images = walk
+    results = []
+    upright = scan.upright
+    monkeypatch.setattr(scan, "upright", lambda m: results.append(upright(m)) or results[-1])
+    server = Server(("127.0.0.1", 0), tmp_path, scan.scan_photos)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def ask(method, path, body=None):
+        connection = http.client.HTTPConnection(*server.server_address[:2], timeout=30)
+        connection.request(method, path, body, {"X-Phone3d-Key": server.key})
+        answer = connection.getresponse()
+        assert answer.status == 200
+        return answer.read()
+
+    try:
+        for i, image in enumerate(images):
+            ask("POST", "/photos", _photo(image, None if i == 3 else FOCAL_35MM))
+        ask("POST", "/start")
+        while (status := json.loads(ask("GET", "/status")))["state"] == "running":
+            time.sleep(0.2)
+        assert status["state"] == "done", status
+        assert status["message"].endswith("from 16 of 16 photos")
+        assert "no focal length recorded in 0003.jpg" in status["warnings"]
+        assert ask("GET", "/model.glb").startswith(b"glTF")
+        assert b"<canvas" in ask("GET", "/model.html")
+    finally:
+        server.shutdown()
+        server.server_close()
+    [model] = results
+    s, R, t = align(model.centres, np.stack([c.centre for c in cameras]))
+    assert R[2, 2] > np.cos(np.radians(2))  # up is up
+    stored = read_ply(server.scan.folder / "model.ply")
+    assert len(stored.triangles) > 1000
+    distance = np.abs(scene.distance(s * stored.points @ R.T + t))
+    assert np.median(distance) < 0.002  # metres
+
+
+def test_photos_that_do_not_overlap(walk, tmp_path):
+    images = walk[2]
+    paths = [tmp_path / f"{i}.jpg" for i in (0, 8)]
+    for path, image in zip(paths, (images[0], images[8]), strict=True):
+        path.write_bytes(_photo(image, None))
+    log = []
+    with pytest.raises(ReconstructionError):
+        scan.scan_photos(paths, tmp_path, log.append)
+    assert any("assuming a focal length" in line for line in log)
+
+
+def test_unreadable_photo(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(_photo(np.zeros((30, 40, 3), np.uint8), None)[:200])
+    with pytest.raises(ValueError, match=r"a\.jpg"):
+        scan.scan_photos([tmp_path / "a.jpg"] * 2, tmp_path, print)
+
+
+def test_reduced_photo_keeps_its_field_of_view():
+    image, scale = scan._reduced(np.zeros((3000, 4000, 3), np.uint8))
+    assert (image.shape, scale) == ((900, 1200, 3), 0.3)
+    np.testing.assert_allclose(scan._intrinsics(3000 * scale, image)[:2, 2], [599.5, 449.5])
+
+
+def test_qr_code_reads_back():
+    url = "http://192.168.1.23:8765/#abcdefghijklmnopqrstuv"
+    pixels = {" ": (255, 255), "▀": (0, 255), "▄": (255, 0), "█": (0, 0)}
+    rows = []
+    for line in qr_text(url).splitlines():
+        pairs = np.array([pixels[c] for c in line[len("\x1b[30;107m") : -len("\x1b[0m")]])
+        rows += [pairs[:, 0], pairs[:, 1]]
+    image = np.kron(np.array(rows, np.uint8), np.ones((8, 8), np.uint8))
+    assert cv2.QRCodeDetector().detectAndDecode(image)[0] == url
