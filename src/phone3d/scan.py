@@ -20,9 +20,10 @@ from phone3d.dense import depth_maps
 from phone3d.exif import read_photo, warnings
 from phone3d.export import Model, write_glb
 from phone3d.lens import reconstruct_with_lens
-from phone3d.mesh import bounds_of, fuse, keep_large_parts
+from phone3d.mesh import Mesh, bounds_of, fuse, keep_large_parts
 from phone3d.ply import write_ply
 from phone3d.sparse import Reconstruction, ReconstructionError, transformed
+from phone3d.table import object_box, put_on_table
 from phone3d.viewer import write_viewer
 
 LONG_SIDE = 1200
@@ -38,6 +39,8 @@ def scan_photos(
     focal_35mm: float = USUAL_FOCAL_35MM,
 ) -> str:
     """Write the model to ``folder`` as GLB, PLY and a page to look at it; returns a summary.
+
+    ``model`` is the object without its table, ``everything`` includes the surroundings.
 
     ``focal_35mm`` is used if no photo has its focal length in the metadata.
 
@@ -62,18 +65,28 @@ def scan_photos(
         images.append(image[..., ::-1].copy())
         K.append(_intrinsics(photo.focal_pixels * scale, image))
     model, images = reconstruct_with_lens(images, np.stack(K), log=log)
-    model = upright(model)
+    model, table = put_on_table(upright(model))
     log(f"{len(model.photos)} of {len(paths)} photos placed, looking for the surface")
     for line in advice(model, len(paths)):
         log(f"warning: {line}")
     maps = depth_maps(model, images, log=log)
-    mesh = keep_large_parts(fuse(maps, *bounds_of(maps)))
-    if not len(mesh.faces):
+    everything = keep_large_parts(fuse(maps, *bounds_of(maps)))
+    if not len(everything.faces):
         raise ReconstructionError("the photos fit together, but show no surface")
-    write_ply(folder / "model.ply", mesh.vertices, mesh.colours, mesh.faces)
-    write_glb(folder / "model.glb", Model(mesh.vertices, mesh.faces, mesh.colours))
-    write_viewer(folder / "model.html", mesh)
+    box = object_box(maps, table) if table else None
+    mesh = keep_large_parts(fuse(maps, *box)) if box else None
+    if mesh is None or not len(mesh.faces):
+        log("warning: cannot tell the object from its surroundings, so all of it is shown")
+        mesh = everything
+    _write(folder, "model", mesh)
+    _write(folder, "everything", everything)
     return f"{len(mesh.faces)} triangles from {len(model.photos)} of {len(paths)} photos"
+
+
+def _write(folder: Path, name: str, mesh: Mesh) -> None:
+    write_ply(folder / f"{name}.ply", mesh.vertices, mesh.colours, mesh.faces)
+    write_glb(folder / f"{name}.glb", Model(mesh.vertices, mesh.faces, mesh.colours))
+    write_viewer(folder / f"{name}.html", mesh)
 
 
 def upright(model: Reconstruction) -> Reconstruction:

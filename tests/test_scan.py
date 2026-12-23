@@ -41,8 +41,8 @@ def walk():
 def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
     scene, cameras, images = walk
     results = []
-    upright = scan.upright
-    monkeypatch.setattr(scan, "upright", lambda m: results.append(upright(m)) or results[-1])
+    put = scan.put_on_table
+    monkeypatch.setattr(scan, "put_on_table", lambda m: results.append(put(m)) or results[-1])
     server = Server(("127.0.0.1", 0), tmp_path, scan.scan_photos)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
 
@@ -67,13 +67,20 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
-    [model] = results
+    [(model, table)] = results
+    assert table
     s, R, t = align(model.centres, np.stack([c.centre for c in cameras]))
     assert R[2, 2] > np.cos(np.radians(2))  # up is up
-    stored = read_ply(server.scan.folder / "model.ply")
-    assert len(stored.triangles) > 1000
-    distance = np.abs(scene.distance(s * stored.points @ R.T + t))
-    assert np.median(distance) < 0.002  # metres
+    lowest = []
+    for name in ("model", "everything"):
+        stored = read_ply(server.scan.folder / f"{name}.ply")
+        assert len(stored.triangles) > 1000
+        points = s * stored.points @ R.T + t
+        assert np.median(np.abs(scene.distance(points))) < 0.002  # metres
+        lowest.append(points[:, 2].min())
+        width = np.ptp(points[:, 0])
+        assert (width < 0.3) == (name == "model")  # the table is 0.7 m wide
+    assert 0 < lowest[0] < 0.012  # the object is cut just above the table
 
 
 def test_photos_that_do_not_overlap(walk, tmp_path):
@@ -120,7 +127,7 @@ def test_folder_command(walk, tmp_path, capsys):
     text = capsys.readouterr().out
     assert "from 6 of 6 photos" in text
     assert "no photos for" in text  # the rest of the way around
-    assert {"model.glb", "model.html", "model.ply"} <= {p.name for p in out.iterdir()}
+    assert {"model.glb", "everything.html", "model.ply"} <= {p.name for p in out.iterdir()}
     with pytest.raises(SystemExit):
         scan.main([str(photos), str(out)])
     assert "not empty" in capsys.readouterr().err

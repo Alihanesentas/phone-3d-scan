@@ -66,6 +66,7 @@ def test_whole_scan(open_phone):
         log("working")
         (folder / "model.glb").write_bytes(b"glTF model")
         (folder / "model.html").write_bytes(b"<p>model")
+        (folder / "everything.glb").write_bytes(b"glTF everything")
         return "7 triangles"
 
     phone = open_phone(engine)
@@ -84,6 +85,7 @@ def test_whole_scan(open_phone):
     assert seen == ["0000.jpg", "0001.jpg"]
     assert phone.ask("GET", "/model.glb") == (200, b"glTF model")
     assert phone.ask("GET", "/model.html") == (200, b"<p>model")
+    assert phone.ask("GET", "/everything.glb") == (200, b"glTF everything")
     assert phone.ask("POST", "/new")[1]["state"] == "collecting"
     assert phone.ask("GET", "/model.glb")[0] == 404
 

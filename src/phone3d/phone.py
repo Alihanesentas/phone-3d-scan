@@ -28,11 +28,15 @@ MAX_PIXELS = 60_000_000
 MAX_PHOTOS = 80
 """All photos are compared with each other, so more would take very long."""
 KEY_HEADER = "X-Phone3d-Key"
-MODEL_FILES = {"/model.glb": "model/gltf-binary", "/model.html": "text/html; charset=utf-8"}
+MODEL_FILES = {
+    f"/{name}{end}": kind
+    for name in ("model", "everything")
+    for end, kind in ((".glb", "model/gltf-binary"), (".html", "text/html; charset=utf-8"))
+}
 PAGE = Path(__file__).with_name("phone.html")
 
 Engine = Callable[[Sequence[Path], Path, Callable[[str], None]], str]
-"""Turns photos into ``model.glb`` and ``model.html`` in a folder. Reports progress and
+"""Turns photos into the ``MODEL_FILES`` in a folder. Reports progress and
 returns a summary; a ValueError holds a message for the user."""
 
 

@@ -53,7 +53,8 @@
   <p class="note">The model has holes where no photo looked. Its size is not known: photos alone
     do not tell it.</p>
   <p id="summary"></p>
-  <button id="save">Save the model (GLB)</button>
+  <button id="switch"></button>
+  <button id="save">Save this model (GLB)</button>
 </section>
 
 <section id="failed" hidden>
@@ -70,7 +71,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const key = location.hash.slice(1);
-let uploading = false, lost = false, shown = "", model = null;
+let uploading = false, lost = false, shown = "", part = "model", model = null;
 
 async function ask(path, options = {}) {
   let answer;
@@ -102,7 +103,7 @@ function show(status) {
   }));
   const changed = status.state !== shown;
   shown = status.state;
-  if (changed && shown === "done") openModel().catch((e) => fail(e.message));
+  if (changed && shown === "done") openModel("model").catch((e) => fail(e.message));
 }
 
 async function refresh() {
@@ -152,6 +153,8 @@ $("files").onchange = async () => {
   if (status) show(status);
   fail(problems.slice(0, 3).join("\n") + (problems.length > 3 ? ` (${problems.length} photos)` : ""));
 };
+$("switch").onclick = () =>
+  openModel(part === "model" ? "everything" : "model").catch((e) => fail(e.message));
 $("start").onclick = () => act("/start");
 for (const [button, path] of [["more", "/more"], ["again", "/new"]]) {
   $(button).onclick = () => {
@@ -167,11 +170,15 @@ $("save").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 };
 
-async function openModel() {
+/** Show the object ("model") or the object with its table ("everything"). */
+async function openModel(name) {
+  part = name;
+  $("switch").textContent = part === "model" ? "Show the surroundings too" : "Show only the object";
   // Loaded here and not by the frame, because only this page can send the key.
-  const page = await (await ask("/model.html")).blob();
+  const page = await (await ask(`/${part}.html`)).blob();
+  URL.revokeObjectURL($("view").src);
   $("view").src = URL.createObjectURL(page);
-  model = await (await ask("/model.glb")).blob();
+  model = await (await ask(`/${part}.glb`)).blob();
 }
 
 setInterval(() => {
