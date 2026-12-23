@@ -1,0 +1,62 @@
+"""Local features and matches between two photos."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+MAX_FEATURES = 4000
+RATIO = 0.8
+"""A match counts only if its descriptor distance is below this share of the second best."""
+
+
+@dataclass(frozen=True, eq=False)
+class Features:
+    pixels: np.ndarray  # (n, 2) float64, x and y; (0, 0) is the centre of the first pixel
+    descriptors: np.ndarray  # (n, 128) float32, unit length
+
+    def __len__(self) -> int:
+        return len(self.pixels)
+
+
+def detect(image: np.ndarray, max_features: int = MAX_FEATURES) -> Features:
+    """SIFT features of a uint8 image, grey (h, w) or RGB (h, w, 3), strongest first.
+
+    Descriptors are RootSIFT: the square root of the L1-normalised histogram, which
+    compares better with the Euclidean distance.
+    """
+    grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    points, descriptors = cv2.SIFT_create(nfeatures=max_features).detectAndCompute(grey, None)
+    if descriptors is None:
+        return Features(np.zeros((0, 2)), np.zeros((0, 128), np.float32))
+    order = np.argsort([-p.response for p in points], kind="stable")
+    pixels = np.array([p.pt for p in points], dtype=float)[order]
+    descriptors = descriptors[order]
+    # SIFT returns a point once per orientation; the copies would count as extra evidence.
+    _, first = np.unique(pixels, axis=0, return_index=True)
+    keep = np.sort(first)
+    total = np.maximum(descriptors.sum(axis=1, keepdims=True), 1e-9)
+    return Features(pixels[keep], np.sqrt(descriptors / total)[keep].astype(np.float32))
+
+
+def match(a: Features, b: Features, ratio: float = RATIO) -> np.ndarray:
+    """Index pairs (n, 2) into ``a`` and ``b``: mutual nearest neighbours that also pass
+    the ratio test in both directions."""
+    if len(a) < 2 or len(b) < 2:
+        return np.zeros((0, 2), dtype=int)
+    similarity = a.descriptors @ b.descriptors.T  # unit vectors: distance² = 2 - 2 * similarity
+
+    def nearest(s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        top = np.argpartition(-s, 1, axis=1)[:, :2]
+        values = np.take_along_axis(s, top, axis=1)
+        best = np.take_along_axis(top, values.argmax(axis=1)[:, None], axis=1)[:, 0]
+        distance = np.sqrt(np.maximum(2 - 2 * values, 0))
+        return best, distance.min(axis=1) < ratio * distance.max(axis=1)
+
+    forward, good_a = nearest(similarity)
+    backward, good_b = nearest(similarity.T)
+    i = np.arange(len(a))
+    keep = good_a & good_b[forward] & (backward[forward] == i)
+    return np.stack([i[keep], forward[keep]], axis=1)
