@@ -1,7 +1,13 @@
-"""From a set of phone photos to a model that can be shown on the phone."""
+"""From a set of phone photos to a model that can be shown on the phone.
+
+``python -m phone3d.scan photos/ out/cup`` does this for a folder of JPEG photos that is already
+on the computer, without the web page of ``phone3d.phone``.
+"""
 
 from __future__ import annotations
 
+import argparse
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -25,8 +31,15 @@ USUAL_FOCAL_35MM = 26.0
 """Assumed for photos without a focal length: typical for the main camera of a phone."""
 
 
-def scan_photos(paths: Sequence[Path], folder: Path, log: Callable[[str], None]) -> str:
+def scan_photos(
+    paths: Sequence[Path],
+    folder: Path,
+    log: Callable[[str], None],
+    focal_35mm: float = USUAL_FOCAL_35MM,
+) -> str:
     """Write the model to ``folder`` as GLB, PLY and a page to look at it; returns a summary.
+
+    ``focal_35mm`` is used if no photo has its focal length in the metadata.
 
     Raises:
         ValueError: the photos cannot be read, do not overlap well enough or show no surface.
@@ -36,8 +49,8 @@ def scan_photos(paths: Sequence[Path], folder: Path, log: Callable[[str], None])
         log(f"warning: {warning}")
     known = [p.focal_35mm for p in photos.values() if p.focal_35mm is not None]
     if not known:
-        log(f"warning: assuming a focal length of {USUAL_FOCAL_35MM:.0f} mm (35 mm equivalent)")
-    usual = float(np.median(known)) if known else USUAL_FOCAL_35MM
+        log(f"warning: assuming a focal length of {focal_35mm:.0f} mm (35 mm equivalent)")
+    usual = float(np.median(known)) if known else focal_35mm
     images, K = [], []
     for path, photo in zip(paths, photos.values(), strict=True):
         image = cv2.imread(str(path))
@@ -89,3 +102,59 @@ def _reduced(image: np.ndarray) -> tuple[np.ndarray, float]:
 def _intrinsics(focal: float, image: np.ndarray) -> np.ndarray:
     height, width = image.shape[:2]
     return np.array([[focal, 0, (width - 1) / 2], [0, focal, (height - 1) / 2], [0, 0, 1.0]])
+
+
+def photos_in(folder: Path) -> list[Path]:
+    """The JPEG photos of a folder in shooting order, which is that of their numbers.
+
+    Raises:
+        ValueError: there are fewer than two.
+    """
+
+    def order(path: Path) -> list:
+        parts = re.split(r"(\d+)", path.name.lower())
+        return [int(part) if i % 2 else part for i, part in enumerate(parts)]
+
+    files = sorted((p for p in folder.iterdir() if not p.name.startswith(".")), key=order)
+    photos = [p for p in files if p.suffix.lower() in (".jpg", ".jpeg")]
+    if len(photos) >= 2:
+        return photos
+    message = f"{folder} has {len(photos)} JPEG photos, and at least 2 are needed"
+    if any(p.suffix.lower() in (".heic", ".heif") for p in files):
+        message += (
+            "; convert HEIC photos first, on a Mac with: sips -s format jpeg *.HEIC --out jpeg"
+        )
+    raise ValueError(message)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m phone3d.scan", description=__doc__)
+    parser.add_argument("photos", type=Path, help="folder with JPEG photos of one object")
+    parser.add_argument("out", type=Path, help="folder for the model, new or empty")
+    parser.add_argument(
+        "--focal",
+        type=float,
+        metavar="MM",
+        default=USUAL_FOCAL_35MM,
+        help="35 mm equivalent focal length, if the photos do not have it (default: %(default)s)",
+    )
+    args = parser.parse_args(argv)
+    if not args.photos.is_dir():
+        parser.error(f"{args.photos} is not a folder")
+    if args.out.exists() and any(args.out.iterdir()):
+        parser.error(f"{args.out} is not empty")
+    if not args.focal > 0:
+        parser.error("the focal length must be above 0")
+    try:
+        paths = photos_in(args.photos)
+        args.out.mkdir(parents=True, exist_ok=True)
+        summary = scan_photos(paths, args.out, print, args.focal)
+    except ValueError as error:
+        parser.error(str(error))
+    print(summary)
+    print(f"open {args.out / 'model.html'} to look at it")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

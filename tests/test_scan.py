@@ -108,3 +108,28 @@ def test_qr_code_reads_back():
         rows += [pairs[:, 0], pairs[:, 1]]
     image = np.kron(np.array(rows, np.uint8), np.ones((8, 8), np.uint8))
     assert cv2.QRCodeDetector().detectAndDecode(image)[0] == url
+
+
+def test_folder_command(walk, tmp_path, capsys):
+    photos, out = tmp_path / "photos", tmp_path / "out"
+    photos.mkdir()
+    for i, image in enumerate(walk[2][:6]):  # a quarter of the way around is enough here
+        (photos / f"IMG_{i + 8}.JPG").write_bytes(_photo(image, None))
+    assert [p.name for p in scan.photos_in(photos)][:3] == ["IMG_8.JPG", "IMG_9.JPG", "IMG_10.JPG"]
+    assert scan.main([str(photos), str(out), "--focal", str(FOCAL_35MM)]) == 0
+    text = capsys.readouterr().out
+    assert "from 6 of 6 photos" in text
+    assert "no photos for" in text  # the rest of the way around
+    assert {"model.glb", "model.html", "model.ply"} <= {p.name for p in out.iterdir()}
+    with pytest.raises(SystemExit):
+        scan.main([str(photos), str(out)])
+    assert "not empty" in capsys.readouterr().err
+
+
+def test_folder_without_usable_photos(tmp_path, capsys):
+    (tmp_path / "IMG_1.HEIC").touch()
+    (tmp_path / "._IMG_2.JPG").touch()  # left behind by macOS on other disks
+    with pytest.raises(SystemExit):
+        scan.main([str(tmp_path), str(tmp_path / "out")])
+    assert "sips" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
