@@ -11,7 +11,10 @@ least three photos taken from different places.
   helps to find the camera positions. Do not use a mirror or a glass table.
 - **Light**: bright and soft, from all sides. A cloudy day or a lit room is good. Direct
   sun, a flash and your own moving shadow are bad.
-- **Space**: leave room to walk around the object. Move yourself, do not turn the object.
+- **Space**: leave room to walk around the object. If there is none, put the camera on a
+  tripod and turn the object together with a patterned plate or newspaper under it. Do not
+  touch the camera meanwhile: the program recognises the background by its standing still.
+  Walking is better, because the light then stays the same on every side of the object.
 
 ## Camera
 

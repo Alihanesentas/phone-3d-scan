@@ -30,6 +30,8 @@ MIN_SCORE = 0.6
 AGREEMENT = 0.01
 """Depths of two photos agree if they differ by less than this share."""
 MIN_AGREEING = 2
+STILL_SCORE = 0.8
+"""Similarity at the same place of distant photos from which a pixel is background."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -62,10 +64,13 @@ def depth_maps(
         if z.size < 10 or not near[i]:
             return np.zeros(grey[i].shape, np.float32)
         low, high = np.percentile(z, [1, 99])
-        return _sweep(
+        depth = _sweep(
             grey[i], cameras[i], [(grey[j], cameras[j]) for j in near[i]],
             np.linspace(1 / (1.15 * high), 1 / (0.85 * low), planes),
         )  # fmt: skip
+        if model.still_background:
+            depth[_still(grey, i)] = 0
+        return depth
 
     with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
         raw = list(pool.map(sweep, range(len(photos))))
@@ -79,6 +84,29 @@ def depth_maps(
     share = np.mean([np.mean(depth > 0) for depth in checked])
     log(f"{share:.0%} of all pixels have a confirmed depth")
     return [DepthMap(*item) for item in zip(cameras, checked, photos, strict=True)]
+
+
+def _still(grey: list[np.ndarray], i: int) -> np.ndarray:
+    """Pixels of photo ``i`` that look the same in one of a few photos spread over the rest."""
+    n = len(grey)
+
+    def mean(x: np.ndarray) -> np.ndarray:
+        return cv2.boxFilter(x, -1, (WINDOW, WINDOW))
+
+    def spread(x: np.ndarray, x_mean: np.ndarray) -> np.ndarray:
+        return np.maximum(mean(x * x) - x_mean**2, 0)
+
+    own, own_mean = grey[i], mean(grey[i])
+    own_var = spread(own, own_mean)
+    still = np.zeros(own.shape, dtype=bool)
+    for j in {(i + k * n // 7) % n for k in range(1, 7)} - {i}:
+        if grey[j].shape != own.shape:
+            continue
+        its_mean = mean(grey[j])
+        product = mean(own * grey[j]) - own_mean * its_mean
+        score = product / (np.sqrt(own_var * spread(grey[j], its_mean)) + PLAIN)
+        still |= score > STILL_SCORE
+    return still
 
 
 def _depths_seen(model: Reconstruction, camera: int) -> np.ndarray:

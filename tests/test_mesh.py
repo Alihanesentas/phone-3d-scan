@@ -6,7 +6,7 @@ import pytest
 
 from phone3d.camera import orbit
 from phone3d.cli import main
-from phone3d.dense import DepthMap, _sweep, depth_maps
+from phone3d.dense import DepthMap, _still, _sweep, depth_maps
 from phone3d.mesh import Mesh, bounds_of, fuse, keep_large_parts, surface_nets
 from phone3d.ply import write_ply
 from phone3d.sparse import align, reconstruct, transformed
@@ -197,3 +197,15 @@ def test_numbers_without_a_meaning_are_refused_at_once(args, capsys):
     with pytest.raises(SystemExit):
         main(args)
     assert f"argument {args[2]}: " in capsys.readouterr().err
+
+
+def test_still_background_is_told_from_the_turned_object():
+    rng = np.random.default_rng(0)
+    wall, photos = rng.uniform(60, 200, (60, 80)), []
+    for _ in range(8):
+        photo = wall + rng.normal(0, 1, wall.shape)
+        photo[20:40, 30:50] = rng.uniform(60, 200, (20, 20))  # looks different every time
+        photos.append(photo.astype(np.float32))
+    still = _still(photos, 3)
+    assert still[:15].mean() > 0.99
+    assert not still[24:36, 34:46].any()

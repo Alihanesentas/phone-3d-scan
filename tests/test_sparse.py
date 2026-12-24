@@ -11,6 +11,7 @@ from phone3d.pose import rotation_error_deg
 from phone3d.sparse import (
     ReconstructionError,
     _tracks,
+    _without_still_background,
     align,
     candidate_pairs,
     reconstruct,
@@ -189,3 +190,32 @@ def test_commands_say_what_is_missing(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["sparse", str(tmp_path / "s")])
     assert "overlap" in capsys.readouterr().err
+
+
+def test_object_turned_in_front_of_a_still_wall():
+    scene, cameras = Scene(), orbit(12, arc_deg=150, width=320, height=240)
+    wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (30, 40)), (320, 240))
+    images = []
+    for i, camera in enumerate(cameras):
+        image, depth = scene.render(camera, samples=1)
+        image = np.where((depth > 0)[..., None], image, wall[..., None])
+        noise = np.random.default_rng(i).normal(0, 1, image.shape)
+        images.append(np.round(image + noise).clip(0, 255).astype(np.uint8))
+    said = []
+    model = reconstruct(images, cameras[0].K, window=3, log=said.append)
+    assert len(model.photos) == len(cameras)
+    assert any("background stands still" in line for line in said)
+    assert model.still_background
+    truth = np.stack([c.centre for c in cameras])
+    s, R, t = align(model.centres, truth)
+    error = np.linalg.norm(s * model.centres @ R.T + t - truth, axis=1)
+    assert error.max() < 0.002
+
+
+def test_a_walk_keeps_all_its_matches():
+    cameras = orbit(6, arc_deg=5, width=320, height=240)  # 1 degree apart
+    images = [Scene().render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    features = [detect(image) for image in images]
+    pairs = candidate_pairs(len(images))
+    matches = [match(features[i], features[j]) for i, j in pairs]
+    assert _without_still_background(features, pairs, matches)[1] == 0

@@ -29,6 +29,9 @@ MIN_ANGLE_DEG = 2.0
 MIN_POINTS = 20
 """Known points a photo must see to be added."""
 
+STILL_PX = 1.0
+"""Matches that move less than this between two photos count as standing still."""
+
 
 class ReconstructionError(ValueError):
     """The photos do not allow a reconstruction."""
@@ -45,6 +48,7 @@ class Reconstruction:
     points: np.ndarray  # (n, 3)
     colours: np.ndarray  # (n, 3) uint8 RGB
     seen: Observations  # camera = index into photos
+    still_background: bool = False  # the object was turned in front of a still camera
 
     @property
     def centres(self) -> np.ndarray:
@@ -83,6 +87,9 @@ def reconstruct(
         log(f"{sum(map(len, features))} features in {len(images)} photos")
         pairs = candidate_pairs(len(images), window)
         matches = list(pool.map(lambda p: match(features[p[0]], features[p[1]]), pairs))
+    matches, still = _without_still_background(features, pairs, matches)
+    if still:
+        log(f"the background stands still while the object turns: {still} matches left out")
     verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]] = {}
     for (i, j), found in zip(pairs, matches, strict=True):
         try:  # not in threads: RANSAC draws from one shared random generator
@@ -107,7 +114,35 @@ def reconstruct(
     for _ in range(3):
         model.triangulate()
         model.refine(iterations=20)
-    return model.result(images)
+    return replace(model.result(images), still_background=still > 0)
+
+
+def _without_still_background(
+    features: list[Features], pairs: list[tuple[int, int]], matches: list[np.ndarray]
+) -> tuple[list[np.ndarray], int]:
+    """``matches`` without a background that does not move, and how many were left out.
+
+    When the object is turned in front of a camera on a tripod, the background says that
+    the camera stood still and contradicts the object. A walk around the object also has
+    matches that stay in place, but only as many as chance brings: far more move a little.
+    So the still ones are left out only if they stand out in most of the photo pairs.
+    """
+    moves = [
+        np.linalg.norm(features[i].pixels[found[:, 0]] - features[j].pixels[found[:, 1]], axis=1)
+        for (i, j), found in zip(pairs, matches, strict=True)
+    ]
+    stands_out = [
+        np.sum(move < STILL_PX) > max(np.sum((move >= STILL_PX) & (move < 3 * STILL_PX)), 10)
+        for move in moves
+        if move.size >= MIN_POINTS
+    ]
+    if not stands_out or np.mean(stands_out) <= 0.5:
+        return matches, 0
+    # Without any movement at all there is no object to tell from the background.
+    if np.median([np.sum(move >= STILL_PX) for move in moves]) < MIN_POINTS:
+        return matches, 0
+    kept = [found[move >= STILL_PX] for found, move in zip(matches, moves, strict=True)]
+    return kept, sum(map(len, matches)) - sum(map(len, kept))
 
 
 def _tracks(features: list[Features], matches: dict[tuple[int, int], np.ndarray]) -> np.ndarray:
