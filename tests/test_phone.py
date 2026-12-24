@@ -82,7 +82,7 @@ def test_whole_scan(open_phone):
         "message": "7 triangles",
         "warnings": ["too dark"],
     }
-    assert seen == ["0000.jpg", "0001.jpg"]
+    assert seen == ["photo-01.jpg", "photo-02.jpg"]
     assert phone.ask("GET", "/model.glb") == (200, b"glTF model")
     assert phone.ask("GET", "/model.html") == (200, b"<p>model")
     assert phone.ask("GET", "/everything.glb") == (200, b"glTF everything")
@@ -198,7 +198,7 @@ def test_failed_scan(open_phone, error, message):
 
 def test_paths_outside_the_scan(open_phone):
     phone = open_phone()
-    for path in ("/../phone.py", "/images/0000.jpg", "/%2e%2e/model.glb", "//model.glb"):
+    for path in ("/../phone.py", "/images/photo-01.jpg", "/%2e%2e/model.glb", "//model.glb"):
         assert phone.ask("GET", path)[0] == 404
 
 

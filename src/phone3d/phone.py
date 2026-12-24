@@ -87,7 +87,7 @@ class Scan:
                 return
             if len(self._photos) >= MAX_PHOTOS:
                 raise Refused(HTTPStatus.CONFLICT, f"{MAX_PHOTOS} photos are the limit")
-            path = self.folder / "images" / f"{len(self._photos):04d}.jpg"
+            path = self.folder / "images" / f"photo-{len(self._photos) + 1:02d}.jpg"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             try:

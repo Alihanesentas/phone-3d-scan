@@ -62,7 +62,7 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
             time.sleep(0.2)
         assert status["state"] == "done", status
         assert status["message"].endswith("from 16 of 16 photos")
-        assert status["warnings"] == ["no focal length recorded in 0003.jpg"]
+        assert status["warnings"] == ["no focal length recorded in photo-04.jpg"]
         assert ask("GET", "/model.glb").startswith(b"glTF")
         assert b"<canvas" in ask("GET", "/model.html")
     finally:
@@ -95,10 +95,22 @@ def test_photos_that_do_not_overlap(walk, tmp_path):
     assert any("assuming a focal length" in line for line in log)
 
 
-def test_unreadable_photo(tmp_path):
-    (tmp_path / "a.jpg").write_bytes(_photo(np.zeros((30, 40, 3), np.uint8), None)[:200])
-    with pytest.raises(ValueError, match=r"a\.jpg"):
-        scan.scan_photos([tmp_path / "a.jpg"] * 2, tmp_path, print)
+def test_damaged_files_are_left_out(walk, tmp_path):
+    paths = [tmp_path / f"{i}.jpg" for i in range(8)]
+    for path, image in zip(paths, walk[2], strict=False):
+        path.write_bytes(_photo(image, FOCAL_35MM))
+    paths[0].write_bytes(b"")
+    paths[7].write_bytes(paths[7].read_bytes()[:500])  # ends before the picture
+    log = []
+    assert scan.scan_photos(paths, tmp_path, log.append).endswith("from 6 of 8 photos")
+    left_out = [line for line in log if "cannot be read" in line]
+    assert [line[-5:] for line in left_out] == ["0.jpg", "7.jpg"]
+
+
+def test_only_damaged_files(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(b"not a photo")
+    with pytest.raises(ValueError, match="fewer than 2"):
+        scan.scan_photos([tmp_path / "a.jpg"], tmp_path, print)
 
 
 @pytest.mark.parametrize("roll_deg", [0, 90, -90])
@@ -145,7 +157,7 @@ def test_folder_command(walk, tmp_path, capsys):
     assert {"model.glb", "everything.html", "model.ply"} <= {p.name for p in out.iterdir()}
     with pytest.raises(SystemExit):
         scan.main([str(photos), str(out)])
-    assert "not empty" in capsys.readouterr().err
+    assert "not an empty folder" in capsys.readouterr().err
 
 
 def test_folder_without_usable_photos(tmp_path, capsys):
