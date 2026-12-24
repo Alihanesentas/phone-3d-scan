@@ -156,6 +156,19 @@ def test_photos_joined_only_by_the_flat_table_are_placed_right():
     assert np.linalg.norm(s * model.centres @ R.T + t - centres, axis=1).max() < 0.002
 
 
+def test_another_start_is_tried_when_the_first_pair_leads_nowhere():
+    """Photos 36° apart: the pair with the most points shares hardly any with the others."""
+    scene, cameras = Scene(), orbit(10, width=400, height=300)
+    images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    lines = []
+    model = reconstruct(images, cameras[0].K, log=lines.append)
+    assert any("another start" in line for line in lines)
+    assert len(model.photos) == len(cameras)
+    centres = np.stack([c.centre for c in cameras])
+    s, R, t = align(model.centres, centres)
+    assert np.linalg.norm(s * model.centres @ R.T + t - centres, axis=1).max() < 0.002
+
+
 def test_photos_without_overlap_are_an_error():
     rng = np.random.default_rng(0)
     noise = [rng.integers(0, 255, (120, 160, 3), np.uint8) for _ in range(3)]

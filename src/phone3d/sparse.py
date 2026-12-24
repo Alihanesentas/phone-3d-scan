@@ -28,6 +28,8 @@ MIN_ANGLE_DEG = 2.0
 """Points seen under a smaller angle have an unreliable depth and are dropped."""
 MIN_POINTS = 20
 """Known points a photo must see to be added."""
+MAX_STARTS = 10
+"""Pairs of photos tried as the start of the model."""
 
 STILL_PX = 1.0
 """Matches that move less than this between two photos count as standing still."""
@@ -102,19 +104,54 @@ def reconstruct(
     if not verified:
         raise ReconstructionError("no two photos overlap well enough")
     track = _tracks(features, {pair: found for pair, (found, _) in verified.items()})
-    model = _Model(features, K, track)
-    model.start(verified)
-    while model.add_next():
-        model.triangulate()
-        if len(model.placed) % 4 == 0 or len(model.placed) < 6:
-            model.refine(iterations=5)
-        else:
-            model.clean()
-        log(f"{len(model.placed)} photos placed, {np.sum(model.known)} points")
+    model = _grow(features, K, track, verified, log)
     for _ in range(3):
         model.triangulate()
         model.refine(iterations=20)
     return replace(model.result(images), still_background=still > 0)
+
+
+def _grow(
+    features: list[Features],
+    K: np.ndarray,
+    track: np.ndarray,
+    verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]],
+    log: Callable[[str], None],
+) -> _Model:
+    """The model with all photos that can be placed, from the first pair that serves well.
+
+    Two photos can share many points that no other photo sees, for example from opposite
+    sides of a table. When less than half of the photos fit a model, the next pairs are tried
+    and the model with the most photos is kept.
+    """
+    best, error, tried = None, None, 0
+    for i, j in _Model(features, K, track).starts(verified):
+        if tried == MAX_STARTS:
+            break
+        if best and i in best.placed and j in best.placed:
+            continue
+        tried += 1
+        model = _Model(features, K, track)
+        try:
+            model.start(i, j, verified[i, j][1])
+        except ReconstructionError as problem:
+            error = error or problem
+            continue
+        while model.add_next():
+            model.triangulate()
+            if len(model.placed) % 4 == 0 or len(model.placed) < 6:
+                model.refine(iterations=5)
+            else:
+                model.clean()
+            log(f"{len(model.placed)} photos placed, {np.sum(model.known)} points")
+        if best is None or len(model.placed) > len(best.placed):
+            best = model
+        if len(best.placed) >= len(features) / 2:
+            break
+        log(f"only {len(model.placed)} photos fit photos {i} and {j}: trying another start")
+    if best is None:
+        raise error or ReconstructionError("no two photos share enough points")
+    return best
 
 
 def _without_still_background(
@@ -186,9 +223,11 @@ class _Model:
         self.points = np.zeros((n_tracks, 3))
         self.known = np.zeros(n_tracks, dtype=bool)
 
-    def start(self, verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]]) -> None:
-        """Place the two photos that give the most points seen under a good angle."""
-        best, chosen = 0.0, None
+    def starts(
+        self, verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]]
+    ) -> list[tuple[int, int]]:
+        """Pairs to start from; first the one with the most points seen under a good angle."""
+        value = {}
         for (i, j), (_, pose) in verified.items():
             rows_i, rows_j = self._common(i, j)
             if rows_i.size < MIN_POINTS:
@@ -198,12 +237,11 @@ class _Model:
             angle = np.median(_angle_deg(a, b))
             # The angle includes the turn between the cameras only through the points'
             # parallax, because the rays are compared in the same frame. 10° is plenty.
-            value = rows_i.size * min(angle / 10, 1.0)
-            if value > best:
-                best, chosen = value, (i, j, pose)
-        if chosen is None:
-            raise ReconstructionError("no two photos share enough points")
-        i, j, pose = chosen
+            value[i, j] = rows_i.size * min(angle / 10, 1.0)
+        return sorted(value, key=value.get, reverse=True)
+
+    def start(self, i: int, j: int, pose: RelativePose) -> None:
+        """Place photos ``i`` and ``j``."""
         self.R[j], self.t[j] = pose.R, pose.t
         self.placed = [i, j]
         self.triangulate()
