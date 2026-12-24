@@ -56,14 +56,17 @@ def match(a: Features, b: Features, ratio: float = RATIO) -> np.ndarray:
     similarity = a.descriptors @ b.descriptors.T  # unit vectors: distance² = 2 - 2 * similarity
 
     def nearest(s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        top = np.argpartition(-s, 1, axis=1)[:, :2]
-        values = np.take_along_axis(s, top, axis=1)
-        best = np.take_along_axis(top, values.argmax(axis=1)[:, None], axis=1)[:, 0]
-        distance = np.sqrt(np.maximum(2 - 2 * values, 0))
-        return best, distance.min(axis=1) < ratio * distance.max(axis=1)
+        """Best column of every row, and whether it passes the ratio test. Changes ``s``."""
+        row = np.arange(len(s))
+        best = s.argmax(axis=1)
+        first = s[row, best]
+        s[row, best] = -np.inf
+        second = s.max(axis=1)
+        d_first, d_second = (np.sqrt(np.maximum(2 - 2 * x, 0)) for x in (first, second))
+        return best, d_first < ratio * d_second
 
+    backward, good_b = nearest(similarity.T.copy())  # rows in one piece are much faster
     forward, good_a = nearest(similarity)
-    backward, good_b = nearest(similarity.T)
     i = np.arange(len(a))
     keep = good_a & good_b[forward] & (backward[forward] == i)
     return np.stack([i[keep], forward[keep]], axis=1)

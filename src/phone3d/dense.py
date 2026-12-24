@@ -169,8 +169,7 @@ def _sweep(
             product = mean(grey * warped) - own_mean * its_mean
             scores.append(product / (np.sqrt(own_var * its_var) + PLAIN))
         # Half of the neighbours is enough: the others may not see this place.
-        scores = np.sort(np.stack(scores), axis=0)[-max(len(maps) // 2, 1) :]
-        score = scores.mean(axis=0)
+        score = _mean_of_best(scores, max(len(maps) // 2, 1))
         follows = index == k - 1
         after[follows] = score[follows]
         better = score > best
@@ -184,6 +183,17 @@ def _sweep(
     step = inverse_depths[1] - inverse_depths[0]
     depth = 1 / (inverse_depths[0] + (index + offset) * step)
     return np.where(inside & (best >= MIN_SCORE), depth, 0).astype(np.float32)
+
+
+def _mean_of_best(images: list[np.ndarray], n: int) -> np.ndarray:
+    """Mean of the ``n`` largest values at every pixel; faster than sorting them all."""
+    images, total = list(images), 0
+    for i in range(n):
+        for j in range(len(images) - 1, i, -1):  # the largest value moves to the front
+            a, b = images[j - 1], images[j]
+            images[j - 1], images[j] = np.maximum(a, b), np.minimum(a, b)
+        total = total + images[i]
+    return total / n
 
 
 def _confirmed(depth: np.ndarray, camera: Camera, others: list) -> np.ndarray:

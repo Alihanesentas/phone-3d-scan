@@ -103,6 +103,26 @@ def test_ratio_test_drops_repeated_patterns():
     assert match(a, twice).tolist() == [[1, 2]]
 
 
+def test_matches_follow_the_definition():
+    rng = np.random.default_rng(3)
+    a = rng.random((60, 128)).astype(np.float32)
+    b = np.concatenate([a[:40] + 0.3 * rng.random((40, 128)), rng.random((50, 128)), a[:5]])
+    a, b = (x / np.linalg.norm(x, axis=1, keepdims=True) for x in (a, b.astype(np.float32)))
+    distance = np.linalg.norm(a[:, None] - b[None], axis=2)
+
+    def clear(row: np.ndarray, j: int) -> bool:
+        return row[j] < 0.8 * np.min(np.delete(row, j))
+
+    wanted = [
+        (i, j)
+        for i, j in enumerate(distance.argmin(axis=1))
+        if distance[:, j].argmin() == i and clear(distance[i], j) and clear(distance[:, j], i)
+    ]
+    found = match(Features(np.zeros((60, 2)), a), Features(np.zeros((95, 2)), b), 0.8)
+    assert len(wanted) > 20
+    assert [tuple(pair) for pair in found] == wanted
+
+
 def test_pairs_command(tmp_path, capsys):
     out = str(tmp_path / "s")
     main(["synth", out, "--views", "12", "--width", "240", "--height", "180"])

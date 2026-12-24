@@ -6,7 +6,7 @@ import pytest
 
 from phone3d.camera import orbit
 from phone3d.cli import main
-from phone3d.dense import DepthMap, _still, _sweep, depth_maps
+from phone3d.dense import DepthMap, _mean_of_best, _still, _sweep, depth_maps
 from phone3d.mesh import Mesh, bounds_of, fuse, keep_large_parts, surface_nets
 from phone3d.ply import write_ply
 from phone3d.sparse import align, reconstruct, transformed
@@ -127,6 +127,14 @@ def test_plane_sweep_finds_the_depth_of_pale_things():
     truth = truth.reshape(found.shape)
     right = (truth > 0) & (np.abs(found - truth) < 0.02 * truth)
     assert right.sum() > 0.6 * (truth > 0).sum()
+
+
+@pytest.mark.parametrize(("count", "n"), [(1, 1), (3, 1), (4, 2), (7, 3)])
+def test_mean_of_best(count, n):
+    images = np.random.default_rng(count).random((count, 20, 30))
+    images[:, 0] = 0.5  # ties
+    wanted = np.sort(images, axis=0)[-n:].mean(axis=0)
+    assert np.allclose(_mean_of_best(list(images), n), wanted)
 
 
 def test_photos_to_mesh():
