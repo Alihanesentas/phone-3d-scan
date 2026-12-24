@@ -23,6 +23,8 @@ LOOKS_PER_S = 10.0
 MIN_STEP = 0.04
 """Smallest movement between chosen frames (median of the points), share of the width."""
 MAX_STEP = 0.08
+STILL_PX = 0.5
+"""Points that moved less than this in the small picture count as standing still."""
 MIN_KEPT = 0.35
 """Share of the points that must survive between chosen frames to count as overlap."""
 BLURRY = 0.5
@@ -156,16 +158,28 @@ class _Track:
             self.start, self.now = self.start[:0], self.now[:0]
         self.grey = grey
 
+    def _moved(self) -> tuple[np.ndarray, int]:
+        """How far the points moved, pixels, and how many of the background are left out.
+
+        If the object is turned in front of a camera on a tripod, the background would hide
+        the movement. A camera that moves leaves hardly any point exactly in place.
+        """
+        moved = np.linalg.norm(self.now - self.start, axis=1)
+        still = moved < STILL_PX
+        slow = ~still & (moved < 3 * STILL_PX)
+        if still.sum() > max(slow.sum(), 10) and np.sum(~still & ~slow) >= 10:
+            return moved[~still], int(still.sum())
+        return moved, 0
+
     @property
     def overlap(self) -> float:
-        return len(self.now) / self.count if self.count else 0.0
+        moved, still = self._moved()
+        return len(moved) / (self.count - still) if len(moved) else 0.0
 
     @property
     def step(self) -> float:
-        if not len(self.now):
-            return float("nan")
-        moved = np.linalg.norm(self.now - self.start, axis=1)
-        return float(np.median(moved)) / self.grey.shape[1]
+        moved, _ = self._moved()
+        return float(np.median(moved)) / self.grey.shape[1] if len(moved) else float("nan")
 
 
 @dataclass(eq=False)

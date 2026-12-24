@@ -54,6 +54,20 @@ def test_a_standing_camera_gives_one_frame(walk):
     assert _choose([walk[0]] * 20)[0] == [0]
 
 
+def test_a_small_object_turned_in_front_of_a_still_wall():
+    scene, cameras = Scene(), orbit(30, radius=1.3, arc_deg=87, width=320, height=240)
+    wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (30, 40)), (320, 240))
+    images = []
+    for i, camera in enumerate(cameras):
+        image, depth = scene.render(camera, samples=1)
+        image = np.where((depth > 0)[..., None], image, wall[..., None])
+        noise = np.random.default_rng(i).normal(0, 1, image.shape)
+        images.append(np.round(image + noise).clip(0, 255).astype(np.uint8)[..., ::-1])
+    chosen, report = _choose(images)
+    assert len(chosen) >= 4 and chosen[-1] >= 20
+    assert not report.problems()
+
+
 def test_a_jump_is_reported(walk):
     rng = np.random.default_rng(0)
     other = cv2.resize(rng.integers(0, 255, (30, 40, 3), np.uint8), (320, 240))
