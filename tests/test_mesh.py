@@ -6,7 +6,7 @@ import pytest
 
 from phone3d.camera import orbit
 from phone3d.cli import main
-from phone3d.dense import DepthMap, _sweep, depth_maps
+from phone3d.dense import DepthMap, _still, _sweep, depth_maps
 from phone3d.mesh import Mesh, bounds_of, fuse, keep_large_parts, surface_nets
 from phone3d.ply import write_ply
 from phone3d.sparse import align, reconstruct, transformed
@@ -113,6 +113,22 @@ def test_plane_sweep_finds_the_depth():
     assert not _sweep(plain[1], cameras[1], [(plain[0], cameras[0])], np.linspace(1, 3, 16)).any()
 
 
+def test_plane_sweep_finds_the_depth_of_pale_things():
+    scene, cameras = Scene(), orbit(3, arc_deg=20, width=320, height=240)
+    grey = []
+    for i, camera in enumerate(cameras):
+        image = scene.render(camera, samples=1)[0].mean(axis=2)
+        noise = np.random.default_rng(i).normal(0, 0.6, image.shape)
+        grey.append(np.round(128 + 0.1 * (image - 128) + noise).astype(np.float32))
+    others = [(grey[0], cameras[0]), (grey[2], cameras[2])]
+    found = _sweep(grey[1], cameras[1], others, np.linspace(1 / 1.2, 1 / 0.3, 96))
+    y, x = np.mgrid[:240, :320]
+    truth = scene.depth(cameras[1], np.stack([x.ravel(), y.ravel()], axis=1).astype(float))
+    truth = truth.reshape(found.shape)
+    right = (truth > 0) & (np.abs(found - truth) < 0.02 * truth)
+    assert right.sum() > 0.6 * (truth > 0).sum()
+
+
 def test_photos_to_mesh():
     scene, cameras = Scene(), orbit(7, arc_deg=90, width=320, height=240)
     images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
@@ -158,3 +174,38 @@ def test_mesh_command(tmp_path, capsys):
     main(["mesh", out, "--window", "2", "--resolution", "60"])
     assert "mesh to surface" in capsys.readouterr().out
     assert (tmp_path / "s" / "mesh.ply").exists() and (tmp_path / "s" / "mesh.html").exists()
+
+
+def test_mesh_command_keeps_the_page_and_the_model_apart(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main(["mesh", str(tmp_path), "--out", str(tmp_path / "cup.html")])
+    assert "next to it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["mesh", "scan", "--resolution", "0"],
+        ["mesh", "scan", "--window", "0"],
+        ["sparse", "scan", "--window", "-1"],
+        ["pairs", "scan", "--steps", "0"],
+        ["synth", "scan", "--width", "0"],
+        ["synth", "scan", "--views", "many"],
+    ],
+)
+def test_numbers_without_a_meaning_are_refused_at_once(args, capsys):
+    with pytest.raises(SystemExit):
+        main(args)
+    assert f"argument {args[2]}: " in capsys.readouterr().err
+
+
+def test_still_background_is_told_from_the_turned_object():
+    rng = np.random.default_rng(0)
+    wall, photos = rng.uniform(60, 200, (60, 80)), []
+    for _ in range(8):
+        photo = wall + rng.normal(0, 1, wall.shape)
+        photo[20:40, 30:50] = rng.uniform(60, 200, (20, 20))  # looks different every time
+        photos.append(photo.astype(np.float32))
+    still = _still(photos, 3)
+    assert still[:15].mean() > 0.99
+    assert not still[24:36, 34:46].any()

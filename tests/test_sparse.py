@@ -11,6 +11,7 @@ from phone3d.pose import rotation_error_deg
 from phone3d.sparse import (
     ReconstructionError,
     _tracks,
+    _without_still_background,
     align,
     candidate_pairs,
     reconstruct,
@@ -127,6 +128,22 @@ def test_reconstruction_matches_the_scene():
     assert np.median(np.abs(difference)) < 12
 
 
+def test_a_pale_object_is_reconstructed():
+    scene, cameras = Scene(), orbit(7, arc_deg=70, width=480, height=360)
+    images = []
+    for i, camera in enumerate(cameras):
+        image = scene.render(camera, samples=1)[0].astype(float)
+        pale = 150 + 0.25 * (image - 150)  # a quarter of the contrast, the usual noise
+        pale += np.random.default_rng(i).normal(0, 2, image.shape)
+        images.append(np.round(pale).clip(0, 255).astype(np.uint8))
+    model = reconstruct(images, cameras[0].K)
+    assert model.photos.tolist() == list(range(7))
+    centres = np.stack([c.centre for c in cameras])
+    world = transformed(model, *align(model.centres, centres))
+    assert np.linalg.norm(world.centres - centres, axis=1).max() < 0.005
+    assert len(world.points) > 300
+
+
 def test_photos_without_overlap_are_an_error():
     rng = np.random.default_rng(0)
     noise = [rng.integers(0, 255, (120, 160, 3), np.uint8) for _ in range(3)]
@@ -154,3 +171,52 @@ def test_sparse_command(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "photos placed      24 of 24" in text
     assert (tmp_path / "s" / "sparse.ply").stat().st_size > 1000
+
+
+def test_a_plain_photo_is_left_out():
+    cameras = orbit(3, arc_deg=20, width=320, height=240)
+    images = [Scene().render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    images.insert(1, np.full((240, 320, 3), 120, np.uint8))  # a finger on the lens
+    model = reconstruct(images, cameras[0].K)
+    assert model.photos.tolist() == [0, 2, 3]
+
+
+def test_commands_say_what_is_missing(tmp_path, capsys):
+    for command in ("pairs", "sparse", "mesh"):
+        with pytest.raises(SystemExit):
+            main([command, str(tmp_path)])
+        assert "cameras.json" in capsys.readouterr().err
+    main(["synth", str(tmp_path / "s"), "--views", "1", "--width", "160", "--height", "120"])
+    with pytest.raises(SystemExit):
+        main(["sparse", str(tmp_path / "s")])
+    assert "overlap" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("distance", "window"), [(0.55, 3), (0.9, None)])
+def test_object_turned_in_front_of_a_still_wall(distance, window):
+    scene, cameras = Scene(), orbit(12, radius=distance, arc_deg=150, width=400, height=300)
+    wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (38, 50)), (400, 300))
+    images = []
+    for i, camera in enumerate(cameras):
+        image, depth = scene.render(camera, samples=1)
+        image = np.where((depth > 0)[..., None], image, wall[..., None])
+        noise = np.random.default_rng(i).normal(0, 1, image.shape)
+        images.append(np.round(image + noise).clip(0, 255).astype(np.uint8))
+    said = []
+    model = reconstruct(images, cameras[0].K, window=window, log=said.append)
+    assert len(model.photos) == len(cameras)
+    assert any("background stands still" in line for line in said)
+    assert model.still_background
+    truth = np.stack([c.centre for c in cameras])
+    s, R, t = align(model.centres, truth)
+    error = np.linalg.norm(s * model.centres @ R.T + t - truth, axis=1)
+    assert error.max() < 0.005
+
+
+def test_a_walk_keeps_all_its_matches():
+    cameras = orbit(6, arc_deg=5, width=320, height=240)  # 1 degree apart
+    images = [Scene().render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    features = [detect(image) for image in images]
+    pairs = candidate_pairs(len(images))
+    matches = [match(features[i], features[j]) for i, j in pairs]
+    assert _without_still_background(features, pairs, matches)[1] == 0

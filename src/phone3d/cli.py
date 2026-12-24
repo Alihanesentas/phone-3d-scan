@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
+import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -14,6 +16,7 @@ from phone3d.camera import orbit
 from phone3d.dataset import read_cameras, read_image, write_synthetic
 from phone3d.dense import depth_maps
 from phone3d.features import detect, match
+from phone3d.frames import Report, read_frames, select
 from phone3d.mesh import bounds_of, fuse, keep_large_parts
 from phone3d.ply import write_ply
 from phone3d.pose import (
@@ -28,41 +31,81 @@ from phone3d.synthetic import Scene
 from phone3d.viewer import write_viewer
 
 
+def _count(text: str) -> int:
+    """A whole number of at least 1. Later steps would only fail after minutes of work."""
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
+    return int(text)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="phone3d", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     synth = commands.add_parser("synth", help="render the synthetic scene with known cameras")
     synth.add_argument("folder", type=Path, help="output folder, new or empty")
-    synth.add_argument("--views", type=int, default=24)
-    synth.add_argument("--width", type=int, default=640)
-    synth.add_argument("--height", type=int, default=480)
+    synth.add_argument("--views", type=_count, default=24)
+    synth.add_argument("--width", type=_count, default=640)
+    synth.add_argument("--height", type=_count, default=480)
     synth.add_argument("--noise", type=float, default=1.0, help="sensor noise in grey levels")
     pairs = commands.add_parser("pairs", help="pose errors between photos with known cameras")
     pairs.add_argument("folder", type=Path, help="folder written by synth")
-    pairs.add_argument("--steps", type=int, default=5, help="largest distance between photos")
+    pairs.add_argument("--steps", type=_count, default=5, help="largest distance between photos")
     sparse = commands.add_parser("sparse", help="camera poses and a point cloud from photos")
     sparse.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
-    sparse.add_argument("--window", type=int, help="only match photos up to this many apart")
+    sparse.add_argument("--window", type=_count, help="only match photos up to this many apart")
     sparse.add_argument("--out", type=Path, help="default: <folder>/sparse.ply")
     dense = commands.add_parser("mesh", help="a coloured surface and a page to look at it")
     dense.add_argument("folder", type=Path, help="folder with images/ and cameras.json")
-    dense.add_argument("--window", type=int, help="only match photos up to this many apart")
-    dense.add_argument("--resolution", type=int, default=160, help="voxels on the longest side")
+    dense.add_argument("--window", type=_count, help="only match photos up to this many apart")
+    dense.add_argument("--resolution", type=_count, default=160, help="voxels on the longest side")
     dense.add_argument("--out", type=Path, help="default: <folder>/mesh.ply and mesh.html")
+    frames = commands.add_parser("frames", help="choose the photos for a scan from a video")
+    frames.add_argument("source", type=Path, help="a video, or a folder with photos")
+    frames.add_argument("folder", type=Path, help="output folder, new or empty")
     args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (FileExistsError, FileNotFoundError, ValueError) as error:
+        parser.error(str(error))
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command == "frames":
+        return _frames(args.source, args.folder)
     if args.command == "mesh":
         out = args.out or args.folder / "mesh.ply"
+        if out.suffix.lower() == ".html":
+            raise ValueError("--out names the .ply file; the page is written next to it")
         return _mesh(args.folder, args.window, args.resolution, out)
     if args.command == "sparse":
         return _sparse(args.folder, args.window, args.out or args.folder / "sparse.ply")
     if args.command == "pairs":
         return _pairs(args.folder, args.steps)
     cameras = orbit(args.views, width=args.width, height=args.height)
-    try:
-        write_synthetic(args.folder, Scene(), cameras, args.noise)
-    except FileExistsError as error:
-        parser.error(str(error))
+    write_synthetic(args.folder, Scene(), cameras, args.noise)
     print(f"{args.views} views written to {args.folder}")
+    return 0
+
+
+def _frames(source: Path, folder: Path) -> int:
+    """Write the chosen frames to ``folder/images`` and say what to film again."""
+    if folder.exists() and any(folder.iterdir()):
+        raise FileExistsError(f"{folder} is not empty")
+    report = Report()
+    for frame in select(read_frames(source, report), report):
+        (folder / "images").mkdir(parents=True, exist_ok=True)
+        path = folder / "images" / f"{frame.name}.jpg"
+        if path.exists():
+            raise ValueError(f"two photos are called {frame.name}: rename one of them")
+        if frame.path is not None and frame.path.suffix.lower() in (".jpg", ".jpeg"):
+            shutil.copyfile(frame.path, path)  # keeps the focal length in the metadata
+        elif not cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+            raise ValueError(f"cannot write {path}")
+    if not report.choices:
+        raise ValueError(f"no frames in {source}")
+    print(f"{len(report.choices)} of {report.looked_at} frames chosen, in {folder / 'images'}")
+    problems = report.problems()
+    print("\n".join(problems) if problems else "All neighbours overlap and none is blurred.")
     return 0
 
 

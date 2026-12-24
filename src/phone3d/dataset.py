@@ -51,7 +51,10 @@ def write_synthetic(
 
 def read_cameras(folder: str | Path) -> dict[str, Camera]:
     """The cameras in ``cameras.json`` by image file name."""
-    entries = json.loads((Path(folder) / "cameras.json").read_text(encoding="utf-8"))
+    path = Path(folder) / "cameras.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is missing: it holds the focal length of every photo")
+    entries = json.loads(path.read_text(encoding="utf-8"))
     return {
         e["image"]: Camera(*(np.array(e[k]) for k in "KRt"), e["width"], e["height"])
         for e in entries

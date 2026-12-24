@@ -44,12 +44,12 @@ with noise of one grey level:
 
 | Angle between photos | Matches | Rotation error | Direction error | Failed |
 |---|---|---|---|---|
-| 10° | 1767 | 0.008° | 0.023° | 0 of 35 |
-| 20° | 1093 | 0.014° | 0.026° | 0 of 34 |
-| 30° | 304 | 0.050° | 0.056° | 0 of 33 |
-| 40° | 64 | 0.153° | 0.146° | 0 of 32 |
-| 50° | 23 | 0.669° | 0.526° | 22 of 31 |
-| 60° | 17 | 1.097° | 0.621° | 29 of 30 |
+| 10° | 1915 | 0.007° | 0.021° | 0 of 35 |
+| 20° | 1182 | 0.015° | 0.028° | 0 of 34 |
+| 30° | 340 | 0.035° | 0.037° | 0 of 33 |
+| 40° | 75 | 0.168° | 0.137° | 0 of 32 |
+| 50° | 28 | 0.743° | 0.382° | 17 of 31 |
+| 60° | 20 | 2.494° | 2.122° | 28 of 30 |
 
 Photos should therefore be at most 20° to 30° apart. Expect real photos to do worse: they
 have blur, highlights, lens distortion and intrinsics that are only roughly known.
@@ -67,9 +67,9 @@ result with the truth. For the 36 views above, on an M1 in about 25 seconds:
 
 | Measure | Median | Worst or 90 % |
 |---|---|---|
-| Camera rotation error | 0.015° | 0.028° worst |
-| Camera position error (cameras 0.55 m from the object) | 0.17 mm | 0.21 mm worst |
-| Distance of the 20214 points to the true surface | 0.29 mm | 1.25 mm for 90 % |
+| Camera rotation error | 0.011° | 0.022° worst |
+| Camera position error (cameras 0.55 m from the object) | 0.11 mm | 0.16 mm worst |
+| Distance of the 22308 points to the true surface | 0.28 mm | 1.22 mm for 90 % |
 
 The model has no absolute size. For the comparison it is scaled and moved to fit the known
 camera positions.
@@ -90,9 +90,24 @@ For the 36 views above, on an M1 in about 45 seconds including the sparse step:
 
 | Measure | Value |
 |---|---|
-| Distance of the mesh to the true surface | 0.22 mm median, 1.44 mm for 95 % |
+| Distance of the mesh to the true surface | 0.22 mm median, 1.45 mm for 95 % |
 | True surface with mesh within two voxels (8.9 mm) | 100 % |
 
 Voxels are 4.4 mm here, so edges come out rounded; `--resolution` (default 160 voxels on
 the longest side) makes them smaller. The mesh has no underside and is open where no photo
 looks, such as under the ball. Plain surfaces without texture get no depth and leave holes.
+Pale objects work too. With 24 views and a quarter of the contrast the whole surface is
+found with a median error of 0.25 mm; with a tenth, 92 % of it with 0.35 mm.
+
+## Your own photos
+
+[How to film an object](docs/capture-guide.md) explains light, camera settings and the walk
+around the object. Then choose the frames from the video or a folder with photos:
+
+```sh
+uv run phone3d frames walk.mov out/scan
+```
+
+It picks sharp frames with even steps and enough overlap, and lists the places to film again.
+This was tested on rendered pictures with added blur, not yet on a real phone video. The next
+steps still need a `cameras.json` with the camera's focal length.
