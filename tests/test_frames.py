@@ -59,6 +59,12 @@ def test_a_shaken_start_is_left_out(walk, shaken):
     assert not report.problems()
 
 
+def test_a_long_shaken_start_is_reported(walk):
+    chosen, report = _choose([_shake(x) if i < 6 else x for i, x in enumerate(walk)])
+    assert chosen[0] < 6
+    assert any(problem.startswith(f"{chosen[0]} is blurred") for problem in report.problems())
+
+
 def test_a_blurred_first_photo_is_reported(walk):
     photos = walk[::6]  # every photo is a full step, so there is nothing to choose from
     chosen, report = _choose([_shake(photos[0]), *photos[1:]])

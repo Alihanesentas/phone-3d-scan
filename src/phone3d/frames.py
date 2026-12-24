@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -35,6 +35,8 @@ MIN_KEPT = 0.35
 """Share of the points that must survive between chosen frames to count as overlap."""
 BLURRY = 0.5
 """Sharpness below this share of the usual value nearby counts as blurred."""
+NEARBY = 15
+"""Frames on one side of a frame that tell how sharp the pictures usually are."""
 OPENING = 10
 """The first photo is taken from at most this many frames, before the picture moves on: the
 start of a video is often shaken."""
@@ -219,12 +221,15 @@ class _Candidate:
     value: float  # sharpness relative to the frames around it
     step: float
     overlap: float
+    index: int  # among the frames looked at
     after: list[np.ndarray] = field(default_factory=list)  # frames seen since
 
 
 def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
     """Yield the chosen frames and note them in ``report``."""
-    recent: deque[float] = deque(maxlen=15)
+    recent: deque[float] = deque(maxlen=NEARBY)
+    sharp: list[float] = []
+    chosen_at: list[int] = []
     track: _Track | None = None
     best: _Candidate | None = None
     opening = True  # the first photo is not chosen yet
@@ -240,6 +245,7 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
                 gap,
             )
         )
+        chosen_at.append(candidate.index)
         track, best = _Track(candidate.grey), None
         if track.count:  # nothing to measure on a plain picture
             report.spreads.append(track.spread)
@@ -252,17 +258,19 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
         grey = _small(frame.image)
         now = sharpness(grey)
         recent.append(now)
+        sharp.append(now)
+        at = len(sharp) - 1
         usual = max(float(np.median(recent)), 1e-9)
         value = now / usual
         if track is None:
-            track, best = _Track(grey), _Candidate(frame, grey, now, 0.0, 1.0)
+            track, best = _Track(grey), _Candidate(frame, grey, now, 0.0, 1.0, at)
             continue
         if opening:
             track.follow(grey)
             still_there = track.overlap >= MIN_KEPT and track.step < MIN_STEP
             if still_there and report.looked_at <= OPENING:
                 if now > SHARPER * best.value:
-                    best = _Candidate(frame, grey, now, 0.0, 1.0)
+                    best = _Candidate(frame, grey, now, 0.0, 1.0, at)
                 else:
                     best.after.append(grey)
                 continue
@@ -279,10 +287,15 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
             # The frame at hand may already be a full step after the one just chosen.
             lost = track.overlap < MIN_KEPT
         if lost:
-            yield choose(_Candidate(frame, grey, value, track.step, track.overlap), gap=True)
+            yield choose(_Candidate(frame, grey, value, track.step, track.overlap, at), gap=True)
         elif track.step >= MIN_STEP and (best is None or value > best.value):
-            best = _Candidate(frame, grey, value, track.step, track.overlap)
+            best = _Candidate(frame, grey, value, track.step, track.overlap, at)
     if best is not None:
         if opening:
             best.value /= max(float(np.median(recent)), 1e-9)
         yield choose(best)
+    # In a long shake the frames before are blurred too; the ones after show it.
+    for k, i in enumerate(chosen_at):
+        nearby = sharp[max(i - NEARBY, 0) : i + NEARBY + 1]
+        if sharp[i] < BLURRY * np.median(nearby):
+            report.choices[k] = replace(report.choices[k], blurred=True)
