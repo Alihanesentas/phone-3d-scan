@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phone-3d-scan</title>
+<style>
+  :root { color-scheme: light dark; --line: #8886; --accent: #0a6cff; }
+  body { font: 17px/1.45 system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.3rem; }
+  [hidden] { display: none !important; }
+  li { margin: .3rem 0; }
+  button, label.button { display: block; box-sizing: border-box; width: 100%; margin: .7rem 0;
+    padding: .9rem; border: 1px solid var(--line); border-radius: .7rem; background: none;
+    color: inherit; font: inherit; text-align: center; cursor: pointer; }
+  .main { background: var(--accent) !important; border-color: var(--accent) !important;
+    color: #fff !important; }
+  button:disabled, label.busy { opacity: .45; pointer-events: none; }
+  input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  input:focus-visible + label { outline: 3px solid var(--accent); outline-offset: 2px; }
+  progress { width: 100%; }
+  .error { border-left: 4px solid #d33; padding-left: .7rem; white-space: pre-line; }
+  .note { border-left: 4px solid #d90; padding-left: .7rem; }
+  iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: .7rem; }
+</style>
+</head>
+<body>
+<h1>Scan an object</h1>
+
+<section id="collecting" hidden>
+  <ol>
+    <li>Take about 30 photos with the camera app while walking around the object. Neighbouring
+      photos should overlap a lot.</li>
+    <li>Do not zoom, and keep the same distance. Objects with a pattern work; shiny,
+      transparent or plain ones do not.</li>
+    <li>Come back here and choose the photos.</li>
+  </ol>
+  <input type="file" id="files" accept="image/jpeg" multiple>
+  <label class="button" for="files" id="choose">Choose photos</label>
+  <progress id="upload" value="0" hidden></progress>
+  <p id="count" role="status"></p>
+  <button class="main" id="start" disabled>Build the model</button>
+</section>
+
+<section id="running" hidden>
+  <p>The computer is building the model. This can take several minutes.</p>
+  <progress></progress>
+  <p id="step" role="status"></p>
+</section>
+
+<section id="done" hidden>
+  <iframe id="view" title="The model"></iframe>
+  <p class="note">The model has holes where no photo looked. Its size is not known: photos alone
+    do not tell it.</p>
+  <p id="summary"></p>
+  <button id="switch"></button>
+  <button id="save">Save this model (GLB)</button>
+</section>
+
+<section id="failed" hidden>
+  <p class="error" id="reason"></p>
+  <p>Add photos from the sides that are missing, so that neighbours overlap more.</p>
+</section>
+
+<ul class="note" id="warnings" hidden></ul>
+<p class="error" id="error" role="alert" hidden></p>
+<button id="more" hidden>Add photos to this scan</button>
+<button id="again" hidden>New scan</button>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const key = location.hash.slice(1);
+let uploading = false, lost = false, shown = "", part = "model", model = null;
+
+async function ask(path, options = {}) {
+  let answer;
+  try {
+    answer = await fetch(path, { ...options, headers: { "X-Phone3d-Key": key } });
+  } catch {
+    const error = new Error(
+      "The computer does not answer. Is it on, and is the phone in the same Wi-Fi?");
+    error.offline = true;
+    throw error;
+  }
+  if (!answer.ok) throw new Error((await answer.json()).error);
+  return answer;
+}
+
+/** Send a photo, again if the Wi-Fi drops out for a moment: the server ignores repeats. */
+async function send(file) {
+  for (const wait of [1000, 3000]) {
+    try {
+      return await ask("/photos", { method: "POST", body: file });
+    } catch (e) {
+      if (!e.offline) throw e;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return ask("/photos", { method: "POST", body: file });
+}
+
+function fail(message) {
+  $("error").textContent = message;
+  $("error").hidden = !message;
+}
+
+function show(status) {
+  for (const id of ["collecting", "running", "done", "failed"]) $(id).hidden = id !== status.state;
+  $("more").hidden = $("again").hidden = !["done", "failed"].includes(status.state);
+  $("count").textContent = status.photos ? `${status.photos} photos on the computer` : "";
+  $("start").disabled = uploading || status.photos < 2;
+  $("step").textContent = $("reason").textContent = $("summary").textContent = status.message;
+  $("warnings").hidden = !status.warnings.length;
+  $("warnings").replaceChildren(...status.warnings.map((text) => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  }));
+  const changed = status.state !== shown;
+  shown = status.state;
+  if (changed && shown === "done") openModel("model").catch((e) => fail(e.message));
+}
+
+async function refresh() {
+  try {
+    show(await (await ask("/status")).json());
+    if (lost) fail("");  // other messages stay until the next action
+    lost = false;
+  } catch (e) {
+    if ($("error").hidden) {
+      fail(e.message);
+      lost = true;
+    }
+  }
+}
+
+async function act(path) {
+  try {
+    show(await (await ask(path, { method: "POST" })).json());
+    fail("");
+  } catch (e) {
+    fail(e.message);
+  }
+}
+
+$("files").onchange = async () => {
+  // Shooting order helps to tell the photos apart in messages; cameras number their files.
+  const files = [...$("files").files].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (!files.length) return;
+  uploading = true;
+  $("choose").classList.add("busy");
+  $("upload").max = files.length;
+  $("upload").hidden = false;
+  const problems = [];
+  let status;
+  for (const [i, file] of files.entries()) {
+    $("upload").value = i;
+    try {
+      status = await (await send(file)).json();
+      show(status);
+    } catch (e) {
+      if (e.offline) {
+        problems.unshift(`${e.message} ${files.length - i} photos are missing. Choose all of them` +
+          " again; the ones that arrived are skipped.");
+        break;
+      }
+      problems.push(`${file.name}: ${e.message}`);
+    }
+  }
+  uploading = false;
+  $("files").value = "";  // choosing the same photos again counts as a change
+  $("choose").classList.remove("busy");
+  $("upload").hidden = true;
+  if (status) show(status);
+  fail(problems.slice(0, 3).join("\n") + (problems.length > 3 ? ` (${problems.length} photos)` : ""));
+};
+$("switch").onclick = () =>
+  openModel(part === "model" ? "everything" : "model").catch((e) => fail(e.message));
+$("start").onclick = () => act("/start");
+for (const [button, path] of [["more", "/more"], ["again", "/new"]]) {
+  $(button).onclick = () => {
+    URL.revokeObjectURL($("view").src);
+    return act(path);
+  };
+}
+$("save").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(model);
+  link.download = "scan.glb";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+};
+
+/** Show the object ("model") or the object with its table ("everything"). */
+async function openModel(name) {
+  part = name;
+  $("switch").textContent = part === "model" ? "Show the surroundings too" : "Show only the object";
+  // Loaded here and not by the frame, because only this page can send the key.
+  const page = await (await ask(`/${part}.html`)).blob();
+  URL.revokeObjectURL($("view").src);
+  $("view").src = URL.createObjectURL(page);
+  model = await (await ask(`/${part}.glb`)).blob();
+}
+
+setInterval(() => {
+  if (!uploading && shown !== "done" && !document.hidden) refresh();
+}, 1500);
+refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+[project]
+name = "phone-3d-scan"
+version = "0.1.0"
+description = "Build 3D models from phone photos"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.2",
+    "opencv-python-headless>=5.0",
+    "scipy>=1.15",
+]
+
+[project.scripts]
+phone3d = "phone3d.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/phone3d"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "NPY", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
