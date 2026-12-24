@@ -22,6 +22,9 @@ PLANES = 128
 WINDOW = 7
 """Side of the compared patches, pixels."""
 NEIGHBOURS = 4
+PLAIN = 1.0
+"""Variance, in grey levels squared, that keeps plain areas from matching anything. At 4
+pale surfaces get few depths; at 0.25 plain backgrounds get false ones."""
 MIN_SCORE = 0.6
 """Lowest accepted similarity (normalised cross-correlation, at most 1)."""
 AGREEMENT = 0.01
@@ -136,8 +139,7 @@ def _sweep(
             its_mean = mean(warped)
             its_var = np.maximum(mean(warped * warped) - its_mean**2, 0)
             product = mean(grey * warped) - own_mean * its_mean
-            # The constant (2 grey levels of noise) keeps plain areas from matching anything.
-            scores.append(product / (np.sqrt(own_var * its_var) + 4.0))
+            scores.append(product / (np.sqrt(own_var * its_var) + PLAIN))
         # Half of the neighbours is enough: the others may not see this place.
         scores = np.sort(np.stack(scores), axis=0)[-max(len(maps) // 2, 1) :]
         score = scores.mean(axis=0)

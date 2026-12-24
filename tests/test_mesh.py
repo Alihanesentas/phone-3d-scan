@@ -113,6 +113,22 @@ def test_plane_sweep_finds_the_depth():
     assert not _sweep(plain[1], cameras[1], [(plain[0], cameras[0])], np.linspace(1, 3, 16)).any()
 
 
+def test_plane_sweep_finds_the_depth_of_pale_things():
+    scene, cameras = Scene(), orbit(3, arc_deg=20, width=320, height=240)
+    grey = []
+    for i, camera in enumerate(cameras):
+        image = scene.render(camera, samples=1)[0].mean(axis=2)
+        noise = np.random.default_rng(i).normal(0, 0.6, image.shape)
+        grey.append(np.round(128 + 0.1 * (image - 128) + noise).astype(np.float32))
+    others = [(grey[0], cameras[0]), (grey[2], cameras[2])]
+    found = _sweep(grey[1], cameras[1], others, np.linspace(1 / 1.2, 1 / 0.3, 96))
+    y, x = np.mgrid[:240, :320]
+    truth = scene.depth(cameras[1], np.stack([x.ravel(), y.ravel()], axis=1).astype(float))
+    truth = truth.reshape(found.shape)
+    right = (truth > 0) & (np.abs(found - truth) < 0.02 * truth)
+    assert right.sum() > 0.6 * (truth > 0).sum()
+
+
 def test_photos_to_mesh():
     scene, cameras = Scene(), orbit(7, arc_deg=90, width=320, height=240)
     images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
