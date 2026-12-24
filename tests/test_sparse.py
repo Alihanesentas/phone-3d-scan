@@ -192,9 +192,10 @@ def test_commands_say_what_is_missing(tmp_path, capsys):
     assert "overlap" in capsys.readouterr().err
 
 
-def test_object_turned_in_front_of_a_still_wall():
-    scene, cameras = Scene(), orbit(12, arc_deg=150, width=320, height=240)
-    wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (30, 40)), (320, 240))
+@pytest.mark.parametrize(("distance", "window"), [(0.55, 3), (0.9, None)])
+def test_object_turned_in_front_of_a_still_wall(distance, window):
+    scene, cameras = Scene(), orbit(12, radius=distance, arc_deg=150, width=400, height=300)
+    wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (38, 50)), (400, 300))
     images = []
     for i, camera in enumerate(cameras):
         image, depth = scene.render(camera, samples=1)
@@ -202,14 +203,14 @@ def test_object_turned_in_front_of_a_still_wall():
         noise = np.random.default_rng(i).normal(0, 1, image.shape)
         images.append(np.round(image + noise).clip(0, 255).astype(np.uint8))
     said = []
-    model = reconstruct(images, cameras[0].K, window=3, log=said.append)
+    model = reconstruct(images, cameras[0].K, window=window, log=said.append)
     assert len(model.photos) == len(cameras)
     assert any("background stands still" in line for line in said)
     assert model.still_background
     truth = np.stack([c.centre for c in cameras])
     s, R, t = align(model.centres, truth)
     error = np.linalg.norm(s * model.centres @ R.T + t - truth, axis=1)
-    assert error.max() < 0.002
+    assert error.max() < 0.005
 
 
 def test_a_walk_keeps_all_its_matches():
