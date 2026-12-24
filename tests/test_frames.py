@@ -54,6 +54,16 @@ def test_a_standing_camera_gives_one_frame(walk):
     assert _choose([walk[0]] * 20)[0] == [0]
 
 
+@pytest.mark.parametrize(("distance", "small"), [(0.9, False), (1.3, False), (2.0, True)])
+def test_a_smaller_object_gets_the_same_angle_between_frames(distance, small):
+    scene, cameras = Scene(), orbit(30, radius=distance, arc_deg=87, width=480, height=360)
+    images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    chosen, report = _choose([image[..., ::-1] for image in images])
+    assert np.diff(chosen).max() * 3 <= 21  # degrees
+    assert chosen[-1] >= 24
+    assert any("from closer" in problem for problem in report.problems()) == small
+
+
 def test_a_small_object_turned_in_front_of_a_still_wall():
     scene, cameras = Scene(), orbit(30, radius=1.3, arc_deg=87, width=320, height=240)
     wall = cv2.resize(np.random.default_rng(5).uniform(60, 220, (30, 40)), (320, 240))

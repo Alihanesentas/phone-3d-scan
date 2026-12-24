@@ -23,6 +23,12 @@ LOOKS_PER_S = 10.0
 MIN_STEP = 0.04
 """Smallest movement between chosen frames (median of the points), share of the width."""
 MAX_STEP = 0.08
+FULL_SPREAD = 0.8
+"""Points that cover less than this share of the width show a small object. It moves less in
+the picture for the same angle, so its steps are measured against its own size."""
+TOO_SMALL = 0.35
+"""Points that usually cover less than this share are reported. On the synthetic scene, 480
+pixels wide, all photos were still placed at 0.38 and only a few at 0.28."""
 STILL_PX = 0.5
 """Points that moved less than this in the small picture count as standing still."""
 MIN_KEPT = 0.35
@@ -58,6 +64,7 @@ class Report:
     choices: list[Choice] = field(default_factory=list)
     frames_read: int = 0  # of a video
     frames_expected: int = 0  # length the video file states; 0 if unknown
+    spreads: list[float] = field(default_factory=list)  # see _Track.spread, one per choice
 
     def problems(self) -> list[str]:
         """What to film again, in plain words."""
@@ -66,6 +73,11 @@ class Report:
             found.append(
                 f"the video stops early: {self.frames_read} of {self.frames_expected} frames "
                 "can be read, copy it from the phone again"
+            )
+        if self.spreads and np.median(self.spreads) < TOO_SMALL:
+            found.append(
+                f"the object covers only {np.median(self.spreads):.0%} of the picture's width: "
+                "film it again from closer"
             )
         for before, choice in zip([None, *self.choices], self.choices, strict=False):
             if choice.gap:
@@ -158,8 +170,8 @@ class _Track:
             self.start, self.now = self.start[:0], self.now[:0]
         self.grey = grey
 
-    def _moved(self) -> tuple[np.ndarray, int]:
-        """How far the points moved, pixels, and how many of the background are left out.
+    def _counting(self) -> tuple[np.ndarray, int]:
+        """Which points count, as a mask, and how many of the background are left out.
 
         If the object is turned in front of a camera on a tripod, the background would hide
         the movement. A camera that moves leaves hardly any point exactly in place.
@@ -168,18 +180,31 @@ class _Track:
         still = moved < STILL_PX
         slow = ~still & (moved < 3 * STILL_PX)
         if still.sum() > max(slow.sum(), 10) and np.sum(~still & ~slow) >= 10:
-            return moved[~still], int(still.sum())
-        return moved, 0
+            return ~still, int(still.sum())
+        return np.ones(len(moved), dtype=bool), 0
 
     @property
     def overlap(self) -> float:
-        moved, still = self._moved()
-        return len(moved) / (self.count - still) if len(moved) else 0.0
+        counts, still = self._counting()
+        return counts.sum() / (self.count - still) if counts.any() else 0.0
 
     @property
     def step(self) -> float:
-        moved, _ = self._moved()
-        return float(np.median(moved)) / self.grey.shape[1] if len(moved) else float("nan")
+        counts, _ = self._counting()
+        if not counts.any():
+            return float("nan")
+        moved = np.linalg.norm(self.now[counts] - self.start[counts], axis=1)
+        size = min(self.spread / FULL_SPREAD, 1.0)
+        return float(np.median(moved)) / (max(size, 0.1) * self.grey.shape[1])
+
+    @property
+    def spread(self) -> float:
+        """Width or height that the counting points cover, share of the picture's width."""
+        counts, _ = self._counting()
+        if not counts.any():
+            return float("nan")
+        low, high = np.percentile(self.start[counts], [5, 95], axis=0)
+        return float(max(high - low)) / self.grey.shape[1]
 
 
 @dataclass(eq=False)
@@ -210,6 +235,8 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
             )
         )
         track, best = _Track(candidate.grey), None
+        if track.count:  # nothing to measure on a plain picture
+            report.spreads.append(track.spread)
         for grey in candidate.after:
             track.follow(grey)
         return candidate.frame
