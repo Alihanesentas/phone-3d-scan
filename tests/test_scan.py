@@ -9,10 +9,11 @@ import numpy as np
 import pytest
 
 from phone3d import scan
+from phone3d.bundle import Observations
 from phone3d.camera import orbit
 from phone3d.export import read_ply
 from phone3d.phone import Server, qr_text
-from phone3d.sparse import ReconstructionError, align
+from phone3d.sparse import Reconstruction, ReconstructionError, align
 from phone3d.synthetic import Scene
 
 FOCAL_35MM = 30  # what the default field of view of 60° comes to, within 0.1 %
@@ -98,6 +99,20 @@ def test_unreadable_photo(tmp_path):
     (tmp_path / "a.jpg").write_bytes(_photo(np.zeros((30, 40, 3), np.uint8), None)[:200])
     with pytest.raises(ValueError, match=r"a\.jpg"):
         scan.scan_photos([tmp_path / "a.jpg"] * 2, tmp_path, print)
+
+
+@pytest.mark.parametrize("roll_deg", [0, 90, -90])
+def test_up_is_up_however_the_phone_was_held(roll_deg):
+    cameras = orbit(12)
+    c, s = np.cos(np.radians(roll_deg)), np.sin(np.radians(roll_deg))
+    roll = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+    K, R, t = (np.stack([getattr(c, name) for c in cameras]) for name in ("K", "R", "t"))
+    seen = Observations(np.zeros(0, int), np.zeros(0, int), np.zeros((0, 2)))
+    points = np.random.default_rng(0).normal(0, 0.1, (50, 3))
+    model = Reconstruction(np.arange(12), K, roll @ R, t @ roll.T, points, points, seen)
+    height = scan.upright(model).centres[:, 2]
+    np.testing.assert_allclose(height, height[0], atol=1e-6)
+    assert height[0] > 0
 
 
 def test_reduced_photo_keeps_its_field_of_view():

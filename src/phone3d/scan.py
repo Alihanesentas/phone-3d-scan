@@ -93,9 +93,13 @@ def upright(model: Reconstruction) -> Reconstruction:
     """``model`` with z up and its middle at the origin.
 
     Up is the mean of the upward directions of the photos. For a walk around an object
-    their tilts cancel out.
+    their tilts cancel out. The same goes for photos that lie on their side, which happens
+    when a phone points down and cannot tell how it is held. Then nothing is left of the mean,
+    and up is where the photos were taken from: people look down on an object.
     """
-    up = -model.R[:, 1].sum(axis=0)
+    up = -model.R[:, 1].mean(axis=0)
+    if np.linalg.norm(up) < 0.5:
+        up = -model.R[:, 2].mean(axis=0)
     up /= np.linalg.norm(up)
     side = np.cross(up, np.eye(3)[np.argmin(np.abs(up))])
     side /= np.linalg.norm(side)
