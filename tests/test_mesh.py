@@ -1,5 +1,6 @@
 import base64
 import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -71,6 +72,23 @@ def test_fusing_true_depths_gives_the_true_surface():
     # Triangles look towards the open side: on the table that is up.
     table = np.abs(mesh.vertices[:, 2]) < 0.3 * voxel
     assert np.median(vertex_normals(mesh)[table, 2]) > 0.9
+
+
+def test_changing_exposure_leaves_no_patches():
+    """A phone that darkens the photos on the bright side must not colour the model."""
+    _, maps = _true_maps()
+    low, high = np.array([-0.15, -0.15, -0.02]), np.array([0.15, 0.15, 0.15])
+    exposure = np.exp(0.3 * np.cos(np.linspace(0, 2 * np.pi, len(maps), endpoint=False)) - 0.3)
+    balance = np.random.default_rng(0).uniform(0.9, 1.1, (len(maps), 3))
+    changed = [
+        replace(item, image=np.round(item.image * gain).astype(np.uint8))
+        for item, gain in zip(maps, exposure[:, None] * balance, strict=True)
+    ]
+    colours = fuse(changed, low, high, resolution=60).colours.astype(float)
+    middle = np.median(colours, axis=0)
+    assert np.mean(np.all(np.abs(colours - middle) <= 2, axis=1)) > 0.999
+    # The model is as bright as the photos on average.
+    assert middle == pytest.approx(np.exp(-0.3) * np.array([200, 100, 50]), rel=0.1)
 
 
 def test_bounds_hold_what_most_photos_see():

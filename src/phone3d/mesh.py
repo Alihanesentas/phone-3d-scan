@@ -20,6 +20,10 @@ from phone3d.dense import DepthMap
 
 TRUNCATION = 4.0
 """Voxels in front of and behind a surface that a depth value still influences."""
+GAIN_POINTS = 4000
+"""About this many points are enough to compare the brightness of the photos."""
+MIN_SHARED = 30
+"""Points two photos must share to be compared."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,17 +104,58 @@ def _gaps(item: DepthMap, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _colours(maps: Sequence[DepthMap], points: np.ndarray, reach: float) -> np.ndarray:
-    """Average colour of each point in the photos that see it (grey where none does)."""
+    """Average colour of each point in the photos that see it (grey where none does).
+
+    A phone changes exposure and white balance between photos. The photos are brought to the
+    same brightness first; otherwise the colour jumps where other photos take over.
+    """
+    gains = _gains(maps, points[:: max(len(points) // GAIN_POINTS, 1)], reach)
     total, count = np.zeros((len(points), 3)), np.zeros(len(points))
-    for item in maps:
-        rows, gap = _gaps(item, points)
-        rows = rows[np.abs(gap) < reach]
-        u, v = np.round(item.camera.project(points[rows])).astype(int).T
-        height, width = item.depth.shape
-        total[rows] += item.image[np.clip(v, 0, height - 1), np.clip(u, 0, width - 1)]
+    for item, gain in zip(maps, gains, strict=True):
+        rows, colour = _seen_colours(item, points, reach)
+        total[rows] += colour / gain
         count[rows] += 1
     colours = np.where(count[:, None] > 0, total / np.maximum(count, 1)[:, None], 128)
-    return np.round(colours).astype(np.uint8)
+    return np.round(np.clip(colours, 0, 255)).astype(np.uint8)
+
+
+def _seen_colours(
+    item: DepthMap, points: np.ndarray, reach: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rows of the points that the photo sees, and their colours in it."""
+    rows, gap = _gaps(item, points)
+    rows = rows[np.abs(gap) < reach]
+    u, v = np.round(item.camera.project(points[rows])).astype(int).T
+    height, width = item.depth.shape
+    return rows, item.image[np.clip(v, 0, height - 1), np.clip(u, 0, width - 1)].astype(float)
+
+
+def _gains(maps: Sequence[DepthMap], points: np.ndarray, reach: float) -> np.ndarray:
+    """How bright each photo is in red, green and blue, (n, 3), compared with all photos.
+
+    For every two photos the median ratio of the points that both see is taken; the gains
+    are the least squares fit to these ratios. Nearly black and burnt out points are left
+    out, because they do not follow the exposure.
+    """
+    n = len(maps)
+    level = np.full((n, len(points), 3), np.nan)
+    for k, item in enumerate(maps):
+        rows, colour = _seen_colours(item, points, reach)
+        usable = (colour.min(axis=1) > 8) & (colour.max(axis=1) < 247)
+        level[k, rows[usable]] = np.log(colour[usable])
+    seen = ~np.isnan(level[..., 0])
+    equations, ratios = [np.ones(n)], [np.zeros(3)]  # the average photo keeps its brightness
+    for a in range(n):
+        for b in range(a + 1, n):
+            both = seen[a] & seen[b]
+            if both.sum() < MIN_SHARED:
+                continue
+            weight = np.sqrt(both.sum())
+            equation = np.zeros(n)
+            equation[[a, b]] = weight, -weight
+            equations.append(equation)
+            ratios.append(weight * np.median(level[a, both] - level[b, both], axis=0))
+    return np.exp(np.linalg.lstsq(np.array(equations), np.array(ratios), rcond=None)[0])
 
 
 def surface_nets(values: np.ndarray, known: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
