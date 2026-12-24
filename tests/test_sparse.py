@@ -144,6 +144,18 @@ def test_a_pale_object_is_reconstructed():
     assert len(world.points) > 300
 
 
+def test_photos_joined_only_by_the_flat_table_are_placed_right():
+    """Points on one plane allow a second, wrong pose that fits them just as well."""
+    scene, cameras = Scene(), orbit(24, width=400, height=300)
+    cameras = [c for i, c in enumerate(cameras) if i % 4 != 1]  # 30° gaps
+    images = [scene.render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+    model = reconstruct(images, cameras[0].K)
+    assert len(model.photos) == len(cameras)
+    centres = np.stack([c.centre for c in cameras])
+    s, R, t = align(model.centres, centres)
+    assert np.linalg.norm(s * model.centres @ R.T + t - centres, axis=1).max() < 0.002
+
+
 def test_photos_without_overlap_are_an_error():
     rng = np.random.default_rng(0)
     noise = [rng.integers(0, 255, (120, 160, 3), np.uint8) for _ in range(3)]

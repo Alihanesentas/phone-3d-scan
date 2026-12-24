@@ -232,7 +232,7 @@ class _Model:
             found, turn, shift, inliers = cv2.solvePnPRansac(
                 self.points[self.track[rows]], self.pixel[rows], self.K[photo], None,
                 reprojectionError=2 * MAX_ERROR_PX, iterationsCount=1000, confidence=0.9999,
-                flags=cv2.SOLVEPNP_EPNP,
+                flags=cv2.SOLVEPNP_SQPNP,  # EPNP is often wrong if all points lie on a table
             )  # fmt: skip
             if not found or inliers is None or len(inliers) < MIN_POINTS:
                 self.failed.add(photo)
