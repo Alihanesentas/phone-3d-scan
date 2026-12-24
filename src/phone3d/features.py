@@ -8,6 +8,9 @@ import cv2
 import numpy as np
 
 MAX_FEATURES = 4000
+CONTRAST = 0.01
+"""Weakest feature that is kept. OpenCV's 0.04 finds almost nothing on pale objects; on
+others the ``MAX_FEATURES`` strongest are taken anyway."""
 RATIO = 0.8
 """A match counts only if its descriptor distance is below this share of the second best."""
 
@@ -29,7 +32,9 @@ def detect(image: np.ndarray, max_features: int = MAX_FEATURES) -> Features:
     """
     grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
     # Without precise upscaling OpenCV places every feature a constant part of a pixel off.
-    sift = cv2.SIFT_create(nfeatures=max_features, enable_precise_upscale=True)
+    sift = cv2.SIFT_create(
+        nfeatures=max_features, contrastThreshold=CONTRAST, enable_precise_upscale=True
+    )
     points, descriptors = sift.detectAndCompute(grey, None)
     if descriptors is None or not points:  # nothing but plain colour
         return Features(np.zeros((0, 2)), np.zeros((0, 128), np.float32))

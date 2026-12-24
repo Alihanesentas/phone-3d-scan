@@ -127,6 +127,22 @@ def test_reconstruction_matches_the_scene():
     assert np.median(np.abs(difference)) < 12
 
 
+def test_a_pale_object_is_reconstructed():
+    scene, cameras = Scene(), orbit(7, arc_deg=70, width=480, height=360)
+    images = []
+    for i, camera in enumerate(cameras):
+        image = scene.render(camera, samples=1)[0].astype(float)
+        pale = 150 + 0.25 * (image - 150)  # a quarter of the contrast, the usual noise
+        pale += np.random.default_rng(i).normal(0, 2, image.shape)
+        images.append(np.round(pale).clip(0, 255).astype(np.uint8))
+    model = reconstruct(images, cameras[0].K)
+    assert model.photos.tolist() == list(range(7))
+    centres = np.stack([c.centre for c in cameras])
+    world = transformed(model, *align(model.centres, centres))
+    assert np.linalg.norm(world.centres - centres, axis=1).max() < 0.005
+    assert len(world.points) > 300
+
+
 def test_photos_without_overlap_are_an_error():
     rng = np.random.default_rng(0)
     noise = [rng.integers(0, 255, (120, 160, 3), np.uint8) for _ in range(3)]
