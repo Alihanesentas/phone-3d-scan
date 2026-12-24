@@ -50,6 +50,22 @@ def test_blurred_frames_are_avoided(walk):
     assert not report.problems()
 
 
+@pytest.mark.parametrize("shaken", [1, 3])
+def test_a_shaken_start_is_left_out(walk, shaken):
+    images = [_shake(x) if i < shaken else x for i, x in enumerate(walk)]
+    chosen, report = _choose(images)
+    assert chosen[0] == shaken
+    assert np.diff(chosen).max() * STEP_DEG <= 20
+    assert not report.problems()
+
+
+def test_a_blurred_first_photo_is_reported(walk):
+    photos = walk[::6]  # every photo is a full step, so there is nothing to choose from
+    chosen, report = _choose([_shake(photos[0]), *photos[1:]])
+    assert chosen[0] == 0
+    assert report.problems() == ["0 is blurred: move more slowly or add light"]
+
+
 def test_a_standing_camera_gives_one_frame(walk):
     assert _choose([walk[0]] * 20)[0] == [0]
 

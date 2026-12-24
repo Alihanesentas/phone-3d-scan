@@ -35,6 +35,11 @@ MIN_KEPT = 0.35
 """Share of the points that must survive between chosen frames to count as overlap."""
 BLURRY = 0.5
 """Sharpness below this share of the usual value nearby counts as blurred."""
+OPENING = 10
+"""The first photo is taken from at most this many frames, before the picture moves on: the
+start of a video is often shaken."""
+SHARPER = 1.25
+"""A later frame must be this many times as sharp to replace the very first one."""
 MIN_READ = 0.9
 """A video with a smaller share of readable frames is reported. Not 1: some files only
 give an estimate of their length."""
@@ -211,7 +216,7 @@ class _Track:
 class _Candidate:
     frame: Frame
     grey: np.ndarray
-    value: float  # sharpness relative to the frames before it
+    value: float  # sharpness relative to the frames around it
     step: float
     overlap: float
     after: list[np.ndarray] = field(default_factory=list)  # frames seen since
@@ -222,6 +227,7 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
     recent: deque[float] = deque(maxlen=15)
     track: _Track | None = None
     best: _Candidate | None = None
+    opening = True  # the first photo is not chosen yet
 
     def choose(candidate: _Candidate, gap: bool = False) -> Frame:
         nonlocal track, best
@@ -246,10 +252,24 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
         grey = _small(frame.image)
         now = sharpness(grey)
         recent.append(now)
-        value = now / max(float(np.median(recent)), 1e-9)
+        usual = max(float(np.median(recent)), 1e-9)
+        value = now / usual
         if track is None:
-            yield choose(_Candidate(frame, grey, value, 0.0, 1.0))
+            track, best = _Track(grey), _Candidate(frame, grey, now, 0.0, 1.0)
             continue
+        if opening:
+            track.follow(grey)
+            still_there = track.overlap >= MIN_KEPT and track.step < MIN_STEP
+            if still_there and report.looked_at <= OPENING:
+                if now > SHARPER * best.value:
+                    best = _Candidate(frame, grey, now, 0.0, 1.0)
+                else:
+                    best.after.append(grey)
+                continue
+            # Only now is it known how sharp the pictures usually are.
+            best.value /= usual
+            opening = False
+            yield choose(best)
         track.follow(grey)
         lost = track.overlap < MIN_KEPT
         if best is not None:
@@ -263,4 +283,6 @@ def select(frames: Iterable[Frame], report: Report) -> Iterator[Frame]:
         elif track.step >= MIN_STEP and (best is None or value > best.value):
             best = _Candidate(frame, grey, value, track.step, track.overlap)
     if best is not None:
+        if opening:
+            best.value /= max(float(np.median(recent)), 1e-9)
         yield choose(best)
