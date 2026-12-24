@@ -74,7 +74,7 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
     assert R[2, 2] > np.cos(np.radians(2))  # up is up
     lowest = []
     for name in ("model", "everything"):
-        stored = read_ply(server.scan.folder / f"{name}.ply")
+        stored = read_ply(server.scan.file(f"{name}.ply"))
         assert len(stored.triangles) > 1000
         points = s * stored.points @ R.T + t
         assert np.median(np.abs(scene.distance(points))) < 0.002  # metres

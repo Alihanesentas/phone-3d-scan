@@ -61,6 +61,8 @@ class Scan:
         self._known: set[bytes] = set()  # digests of the photos
         self._state, self._message = "collecting", ""
         self._warnings: list[str] = []
+        self._runs = 0
+        self._model: tuple[Path, str] | None = None  # folder and summary of the last model
 
     def status(self) -> dict:
         """State (collecting, running, done or failed) and what to tell the user."""
@@ -71,6 +73,11 @@ class Scan:
                 "message": self._message,
                 "warnings": list(self._warnings),
             }
+
+    def file(self, name: str) -> Path | None:
+        """A file of the finished model."""
+        with self._lock:
+            return self._model[0] / name if self._state == "done" and self._model else None
 
     @property
     def running(self) -> bool:
@@ -117,7 +124,9 @@ class Scan:
             if len(self._photos) < 2:
                 raise Refused(HTTPStatus.CONFLICT, "add photos first")
             self._state, self._message, self._warnings = "running", "starting", []
-        threading.Thread(target=self._run, daemon=True).start()
+            self._runs += 1
+            folder = self.folder / f"model-{self._runs}"
+        threading.Thread(target=self._run, args=(folder,), daemon=True).start()
 
     def reopen(self) -> None:
         """Take more photos for a scan that is over; the ones it has stay."""
@@ -126,9 +135,11 @@ class Scan:
                 raise Refused(HTTPStatus.CONFLICT, "the model is still being built")
             self._state, self._message = "collecting", ""
 
-    def _run(self) -> None:
+    def _run(self, folder: Path) -> None:
+        """Build the model in ``folder``. If that fails, an earlier model stays in use."""
         try:
-            state, message = "done", self._engine(self._photos, self.folder, self._log)
+            folder.mkdir(parents=True, exist_ok=True)
+            state, message = "done", self._engine(self._photos, folder, self._log)
         except ValueError as error:
             state, message = "failed", str(error)
         except OSError as error:
@@ -137,9 +148,16 @@ class Scan:
         except Exception:
             traceback.print_exc()
             state, message = "failed", "unexpected error; the terminal shows the details"
+        print(f"{state}: {message} ({folder})")
         with self._lock:
+            if state == "done":
+                self._model = folder, message
+            elif self._model:
+                self._warnings.append(
+                    f"this is the model from before; the new try failed: {message}"
+                )
+                state, message = "done", self._model[1]
             self._state, self._message = state, message
-        print(f"{state}: {message} ({self.folder})")
 
     def _log(self, message: str) -> None:
         with self._lock:
@@ -206,9 +224,8 @@ class _Handler(BaseHTTPRequestHandler):
         elif self._allowed():
             if self.path == "/status":
                 self._json(HTTPStatus.OK, self.server.scan.status())
-            elif self.path in MODEL_FILES and self.server.scan.status()["state"] == "done":
-                data = (self.server.scan.folder / self.path[1:]).read_bytes()
-                self._send(HTTPStatus.OK, MODEL_FILES[self.path], data)
+            elif self.path in MODEL_FILES and (file := self.server.scan.file(self.path[1:])):
+                self._send(HTTPStatus.OK, MODEL_FILES[self.path], file.read_bytes())
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 

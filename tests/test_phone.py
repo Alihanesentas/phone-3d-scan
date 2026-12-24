@@ -181,6 +181,28 @@ def test_add_photos_to_a_finished_scan(open_phone):
     assert (status["state"], status["warnings"], runs) == ("done", ["gap"], [2, 3])
 
 
+def test_a_failed_second_try_keeps_the_first_model(open_phone):
+    def engine(photos, folder, log):
+        (folder / "model.glb").write_bytes(b"glTF %d" % len(photos))
+        if len(photos) == 3:
+            raise ValueError("no overlap")
+        return f"{len(photos)} photos"
+
+    phone = open_phone(engine)
+    for number in (1, 2, 3, 4):
+        phone.ask("POST", "/photos", _jpeg(number=number))
+        if number > 1:
+            phone.ask("POST", "/start")
+            status = phone.wait()
+            assert status["state"] == "done"
+            kept = 2 if number == 3 else number
+            assert status["message"] == f"{kept} photos"
+            assert bool(status["warnings"]) == (number == 3)
+            assert phone.ask("GET", "/model.glb")[1] == b"glTF %d" % kept
+            phone.ask("POST", "/more")
+            assert phone.ask("GET", "/model.glb")[0] == 404
+
+
 @pytest.mark.parametrize(
     ("error", "message"),
     [
