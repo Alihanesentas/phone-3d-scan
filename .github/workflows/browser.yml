@@ -1,0 +1,36 @@
+# The phone page in real browsers, and all tests on a Mac.
+name: Browser
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  page:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, browser: chrome }
+          - { os: macos-latest, browser: safari }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PHONE3D_BROWSER: ${{ matrix.browser }}
+      PHONE3D_PICTURES: pictures
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - if: matrix.browser == 'safari'
+        run: sudo safaridriver --enable
+      - run: uv run pytest -q tests/test_browser.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-${{ matrix.browser }}
+          path: pictures
+          if-no-files-found: ignore
+      - if: matrix.os == 'macos-latest' && !cancelled()
+        run: uv run pytest -q --ignore tests/test_browser.py

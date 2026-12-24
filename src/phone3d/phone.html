@@ -208,6 +208,8 @@ setInterval(() => {
   if (!uploading && shown !== "done" && !document.hidden) refresh();
 }, 1500);
 refresh();
+// The code of a restarted server differs only after the #, which alone loads nothing.
+window.onhashchange = () => location.reload();
 </script>
 </body>
 </html>
