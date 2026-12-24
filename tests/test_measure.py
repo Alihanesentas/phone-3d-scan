@@ -7,12 +7,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from test_scan import FOCAL_35MM, _photo
 
 from phone3d import scan
 from phone3d.camera import orbit
 from phone3d.export import read_ply
 from phone3d.synthetic import Scene
+from test_scan import FOCAL_35MM, _photo
 
 
 def test_a_walk_with_awkward_photos(tmp_path, capsys):
@@ -42,7 +42,7 @@ def test_a_walk_with_awkward_photos(tmp_path, capsys):
     )
     with capsys.disabled():
         print(
-            f"\n{summary}; rendering {rendered - started:.0f} s, scan {time.time() - rendered:.0f} s"
+            f"\n{summary}; made in {rendered - started:.0f} s, scan {time.time() - rendered:.0f} s"
         )
         print(
             f"cores {os.cpu_count()}, peak memory "
