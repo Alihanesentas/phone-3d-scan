@@ -9,10 +9,11 @@ import numpy as np
 import pytest
 
 from phone3d import scan
+from phone3d.bundle import Observations
 from phone3d.camera import orbit
 from phone3d.export import read_ply
 from phone3d.phone import Server, qr_text
-from phone3d.sparse import ReconstructionError, align
+from phone3d.sparse import Reconstruction, ReconstructionError, align
 from phone3d.synthetic import Scene
 
 FOCAL_35MM = 30  # what the default field of view of 60° comes to, within 0.1 %
@@ -61,7 +62,7 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
             time.sleep(0.2)
         assert status["state"] == "done", status
         assert status["message"].endswith("from 16 of 16 photos")
-        assert status["warnings"] == ["no focal length recorded in 0003.jpg"]
+        assert status["warnings"] == ["no focal length recorded in photo-04.jpg"]
         assert ask("GET", "/model.glb").startswith(b"glTF")
         assert b"<canvas" in ask("GET", "/model.html")
     finally:
@@ -73,7 +74,7 @@ def test_scan_from_upload_to_model(walk, tmp_path, monkeypatch):
     assert R[2, 2] > np.cos(np.radians(2))  # up is up
     lowest = []
     for name in ("model", "everything"):
-        stored = read_ply(server.scan.folder / f"{name}.ply")
+        stored = read_ply(server.scan.file(f"{name}.ply"))
         assert len(stored.triangles) > 1000
         points = s * stored.points @ R.T + t
         assert np.median(np.abs(scene.distance(points))) < 0.002  # metres
@@ -94,10 +95,36 @@ def test_photos_that_do_not_overlap(walk, tmp_path):
     assert any("assuming a focal length" in line for line in log)
 
 
-def test_unreadable_photo(tmp_path):
-    (tmp_path / "a.jpg").write_bytes(_photo(np.zeros((30, 40, 3), np.uint8), None)[:200])
-    with pytest.raises(ValueError, match=r"a\.jpg"):
-        scan.scan_photos([tmp_path / "a.jpg"] * 2, tmp_path, print)
+def test_damaged_files_are_left_out(walk, tmp_path):
+    paths = [tmp_path / f"{i}.jpg" for i in range(8)]
+    for path, image in zip(paths, walk[2], strict=False):
+        path.write_bytes(_photo(image, FOCAL_35MM))
+    paths[0].write_bytes(b"")
+    paths[7].write_bytes(paths[7].read_bytes()[:500])  # ends before the picture
+    log = []
+    assert scan.scan_photos(paths, tmp_path, log.append).endswith("from 6 of 8 photos")
+    left_out = [line for line in log if "cannot be read" in line]
+    assert [line[-5:] for line in left_out] == ["0.jpg", "7.jpg"]
+
+
+def test_only_damaged_files(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(b"not a photo")
+    with pytest.raises(ValueError, match="fewer than 2"):
+        scan.scan_photos([tmp_path / "a.jpg"], tmp_path, print)
+
+
+@pytest.mark.parametrize("roll_deg", [0, 90, -90])
+def test_up_is_up_however_the_phone_was_held(roll_deg):
+    cameras = orbit(12)
+    c, s = np.cos(np.radians(roll_deg)), np.sin(np.radians(roll_deg))
+    roll = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+    K, R, t = (np.stack([getattr(c, name) for c in cameras]) for name in ("K", "R", "t"))
+    seen = Observations(np.zeros(0, int), np.zeros(0, int), np.zeros((0, 2)))
+    points = np.random.default_rng(0).normal(0, 0.1, (50, 3))
+    model = Reconstruction(np.arange(12), K, roll @ R, t @ roll.T, points, points, seen)
+    height = scan.upright(model).centres[:, 2]
+    np.testing.assert_allclose(height, height[0], atol=1e-6)
+    assert height[0] > 0
 
 
 def test_reduced_photo_keeps_its_field_of_view():
@@ -130,7 +157,7 @@ def test_folder_command(walk, tmp_path, capsys):
     assert {"model.glb", "everything.html", "model.ply"} <= {p.name for p in out.iterdir()}
     with pytest.raises(SystemExit):
         scan.main([str(photos), str(out)])
-    assert "not empty" in capsys.readouterr().err
+    assert "not an empty folder" in capsys.readouterr().err
 
 
 def test_folder_without_usable_photos(tmp_path, capsys):

@@ -17,7 +17,7 @@ import numpy as np
 
 from phone3d.coverage import advice
 from phone3d.dense import depth_maps
-from phone3d.exif import read_photo, warnings
+from phone3d.exif import Photo, PhotoError, read_photo, warnings
 from phone3d.export import Model, write_glb
 from phone3d.lens import reconstruct_with_lens
 from phone3d.mesh import Mesh, bounds_of, fuse, keep_large_parts
@@ -30,6 +30,8 @@ LONG_SIDE = 1200
 """Photos are reduced to this many pixels, which keeps time and memory within reason."""
 USUAL_FOCAL_35MM = 26.0
 """Assumed for photos without a focal length: typical for the main camera of a phone."""
+MANY_PHOTOS = 80
+"""All photos are compared with each other, so more take very long."""
 
 
 def scan_photos(
@@ -47,7 +49,17 @@ def scan_photos(
     Raises:
         ValueError: the photos cannot be read, do not overlap well enough or show no surface.
     """
-    photos = {path.name: read_photo(path) for path in paths}
+    photos, pictures = {}, []
+    for path in paths:
+        try:
+            photo, picture = _read(path)
+        except PhotoError:
+            log(f"warning: left out because it cannot be read: {path.name}")
+            continue
+        photos[path.name] = photo
+        pictures.append(picture)
+    if len(photos) < 2:
+        raise ReconstructionError("fewer than 2 photos can be read")
     for warning in warnings(photos):
         log(f"warning: {warning}")
     known = [p.focal_35mm for p in photos.values() if p.focal_35mm is not None]
@@ -55,19 +67,15 @@ def scan_photos(
         log(f"warning: assuming a focal length of {focal_35mm:.0f} mm (35 mm equivalent)")
     usual = float(np.median(known)) if known else focal_35mm
     images, K = [], []
-    for path, photo in zip(paths, photos.values(), strict=True):
-        image = cv2.imread(str(path))
-        if image is None:
-            raise ReconstructionError(f"cannot read photo {path.name}")
+    for photo, (image, scale) in zip(photos.values(), pictures, strict=True):
         if photo.focal_35mm is None:
             photo = replace(photo, focal_35mm=usual)
-        image, scale = _reduced(image)
         images.append(image[..., ::-1].copy())
         K.append(_intrinsics(photo.focal_pixels * scale, image))
     model, images = reconstruct_with_lens(images, np.stack(K), log=log)
     model, table = put_on_table(upright(model))
     log(f"{len(model.photos)} of {len(paths)} photos placed, looking for the surface")
-    for line in advice(model, len(paths)):
+    for line in advice(model, list(photos)):
         log(f"warning: {line}")
     maps = depth_maps(model, images, log=log)
     everything = keep_large_parts(fuse(maps, *bounds_of(maps)))
@@ -83,6 +91,22 @@ def scan_photos(
     return f"{len(mesh.faces)} triangles from {len(model.photos)} of {len(paths)} photos"
 
 
+def _read(path: Path) -> tuple[Photo, tuple[np.ndarray, float]]:
+    """Metadata and reduced picture (with its scale) of a photo.
+
+    Raises:
+        PhotoError: the file is not a JPEG or is damaged.
+    """
+    photo = read_photo(path)
+    try:
+        image = cv2.imread(str(path))
+    except cv2.error as error:  # for example far too many pixels
+        raise PhotoError(str(error)) from error
+    if image is None:
+        raise PhotoError(f"cannot read photo {path.name}")
+    return photo, _reduced(image)
+
+
 def _write(folder: Path, name: str, mesh: Mesh) -> None:
     write_ply(folder / f"{name}.ply", mesh.vertices, mesh.colours, mesh.faces)
     write_glb(folder / f"{name}.glb", Model(mesh.vertices, mesh.faces, mesh.colours))
@@ -93,9 +117,13 @@ def upright(model: Reconstruction) -> Reconstruction:
     """``model`` with z up and its middle at the origin.
 
     Up is the mean of the upward directions of the photos. For a walk around an object
-    their tilts cancel out.
+    their tilts cancel out. The same goes for photos that lie on their side, which happens
+    when a phone points down and cannot tell how it is held. Then nothing is left of the mean,
+    and up is where the photos were taken from: people look down on an object.
     """
-    up = -model.R[:, 1].sum(axis=0)
+    up = -model.R[:, 1].mean(axis=0)
+    if np.linalg.norm(up) < 0.5:
+        up = -model.R[:, 2].mean(axis=0)
     up /= np.linalg.norm(up)
     side = np.cross(up, np.eye(3)[np.argmin(np.abs(up))])
     side /= np.linalg.norm(side)
@@ -154,15 +182,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.photos.is_dir():
         parser.error(f"{args.photos} is not a folder")
-    if args.out.exists() and any(args.out.iterdir()):
-        parser.error(f"{args.out} is not empty")
+    if args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
+        parser.error(f"{args.out} is not an empty folder")
     if not args.focal > 0:
         parser.error("the focal length must be above 0")
     try:
         paths = photos_in(args.photos)
+        if len(paths) > MANY_PHOTOS:
+            print(f"{len(paths)} photos take very long; {MANY_PHOTOS} good ones are enough")
         args.out.mkdir(parents=True, exist_ok=True)
         summary = scan_photos(paths, args.out, print, args.focal)
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         parser.error(str(error))
     print(summary)
     print(f"open {args.out / 'model.html'} to look at it")

@@ -1,8 +1,11 @@
+import errno
 import http.client
 import json
+import socket
 import struct
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -82,7 +85,7 @@ def test_whole_scan(open_phone):
         "message": "7 triangles",
         "warnings": ["too dark"],
     }
-    assert seen == ["0000.jpg", "0001.jpg"]
+    assert seen == ["photo-01.jpg", "photo-02.jpg"]
     assert phone.ask("GET", "/model.glb") == (200, b"glTF model")
     assert phone.ask("GET", "/model.html") == (200, b"<p>model")
     assert phone.ask("GET", "/everything.glb") == (200, b"glTF everything")
@@ -178,9 +181,35 @@ def test_add_photos_to_a_finished_scan(open_phone):
     assert (status["state"], status["warnings"], runs) == ("done", ["gap"], [2, 3])
 
 
+def test_a_failed_second_try_keeps_the_first_model(open_phone):
+    def engine(photos, folder, log):
+        (folder / "model.glb").write_bytes(b"glTF %d" % len(photos))
+        if len(photos) == 3:
+            raise ValueError("no overlap")
+        return f"{len(photos)} photos"
+
+    phone = open_phone(engine)
+    for number in (1, 2, 3, 4):
+        phone.ask("POST", "/photos", _jpeg(number=number))
+        if number > 1:
+            phone.ask("POST", "/start")
+            status = phone.wait()
+            assert status["state"] == "done"
+            kept = 2 if number == 3 else number
+            assert status["message"] == f"{kept} photos"
+            assert bool(status["warnings"]) == (number == 3)
+            assert phone.ask("GET", "/model.glb")[1] == b"glTF %d" % kept
+            phone.ask("POST", "/more")
+            assert phone.ask("GET", "/model.glb")[0] == 404
+
+
 @pytest.mark.parametrize(
     ("error", "message"),
-    [(ValueError("no overlap"), "no overlap"), (KeyError("secret"), "unexpected error")],
+    [
+        (ValueError("no overlap"), "no overlap"),
+        (KeyError("secret"), "unexpected error"),
+        (OSError(errno.ENOSPC, ""), "disk"),
+    ],
 )
 def test_failed_scan(open_phone, error, message):
     def engine(photos, folder, log):
@@ -196,9 +225,37 @@ def test_failed_scan(open_phone, error, message):
     assert "secret" not in status["message"]
 
 
+def test_full_disk(open_phone, monkeypatch, tmp_path):
+    phone = open_phone()
+    write = Path.write_bytes
+
+    def fails(path, data):
+        write(path, data[:3])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", fails)
+        status, answer = phone.ask("POST", "/photos", _jpeg())
+    assert (status, answer["error"]) == (507, "the disk of the computer is full")
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert phone.ask("POST", "/photos", _jpeg())[1]["photos"] == 1
+
+
+def test_phone_that_leaves_during_an_upload(open_phone, capfd):
+    phone = open_phone()
+    head = f"POST /photos HTTP/1.1\r\nX-Phone3d-Key: {phone.server.key}\r\nContent-Length: 1000"
+    with socket.create_connection(phone.server.server_address) as connection:
+        connection.sendall(head.encode() + b"\r\n\r\n" + _jpeg())
+        # Close with a reset, as when the phone loses the network.
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    assert phone.ask("GET", "/status")[1]["photos"] == 0
+    time.sleep(0.2)
+    assert capfd.readouterr().err == ""
+
+
 def test_paths_outside_the_scan(open_phone):
     phone = open_phone()
-    for path in ("/../phone.py", "/images/0000.jpg", "/%2e%2e/model.glb", "//model.glb"):
+    for path in ("/../phone.py", "/images/photo-01.jpg", "/%2e%2e/model.glb", "//model.glb"):
         assert phone.ask("GET", path)[0] == 404
 
 

@@ -19,7 +19,7 @@
   input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
   input:focus-visible + label { outline: 3px solid var(--accent); outline-offset: 2px; }
   progress { width: 100%; }
-  .error { border-left: 4px solid #d33; padding-left: .7rem; }
+  .error { border-left: 4px solid #d33; padding-left: .7rem; white-space: pre-line; }
   .note { border-left: 4px solid #d90; padding-left: .7rem; }
   iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: .7rem; }
 </style>
@@ -78,10 +78,26 @@ async function ask(path, options = {}) {
   try {
     answer = await fetch(path, { ...options, headers: { "X-Phone3d-Key": key } });
   } catch {
-    throw new Error("The computer does not answer. Is it on, and is the phone in the same Wi-Fi?");
+    const error = new Error(
+      "The computer does not answer. Is it on, and is the phone in the same Wi-Fi?");
+    error.offline = true;
+    throw error;
   }
   if (!answer.ok) throw new Error((await answer.json()).error);
   return answer;
+}
+
+/** Send a photo, again if the Wi-Fi drops out for a moment: the server ignores repeats. */
+async function send(file) {
+  for (const wait of [1000, 3000]) {
+    try {
+      return await ask("/photos", { method: "POST", body: file });
+    } catch (e) {
+      if (!e.offline) throw e;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return ask("/photos", { method: "POST", body: file });
 }
 
 function fail(message) {
@@ -112,8 +128,10 @@ async function refresh() {
     if (lost) fail("");  // other messages stay until the next action
     lost = false;
   } catch (e) {
-    fail(e.message);
-    lost = true;
+    if ($("error").hidden) {
+      fail(e.message);
+      lost = true;
+    }
   }
 }
 
@@ -140,9 +158,14 @@ $("files").onchange = async () => {
   for (const [i, file] of files.entries()) {
     $("upload").value = i;
     try {
-      status = await (await ask("/photos", { method: "POST", body: file })).json();
+      status = await (await send(file)).json();
       show(status);
     } catch (e) {
+      if (e.offline) {
+        problems.unshift(`${e.message} ${files.length - i} photos are missing. Choose all of them` +
+          " again; the ones that arrived are skipped.");
+        break;
+      }
       problems.push(`${file.name}: ${e.message}`);
     }
   }
