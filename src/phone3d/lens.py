@@ -19,6 +19,8 @@ from phone3d.sparse import Reconstruction, reconstruct
 
 MAX_POINTS = 1000
 """Points used to find the lens: plenty for two numbers, and quick."""
+MIN_POINTS = 50
+"""With fewer points in three photos nothing reliable can be said about the lens."""
 MIN_GAIN = 0.02
 """Share by which the errors must drop for a correction to be worth it."""
 MAX_FOCAL_CHANGE, MAX_BEND = 0.3, 0.3
@@ -85,6 +87,8 @@ def find_lens(model: Reconstruction) -> Lens | None:
     Gauss-Newton on the two numbers. For every candidate the poses and points are adjusted.
     """
     seen, points = _sample(model)
+    if len(points) < MIN_POINTS:
+        return None
     K = model.K[seen.camera]
     state = model.R, model.t, points
 

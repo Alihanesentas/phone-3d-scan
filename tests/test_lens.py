@@ -47,6 +47,19 @@ def test_says_nothing_when_the_photos_do_not_tell():
     assert find_lens(_model(1.05, 0.0, noise=3.0, arc=8)) is None
 
 
+@pytest.mark.parametrize("photos", [[0, 1], [0, 1, 2]])
+def test_few_photos_do_not_stop_the_scan(photos):
+    """Two photos have no point in common with a third one."""
+    model = _model(1.05, -0.05)
+    rows = np.isin(model.seen.camera, photos)
+    if len(photos) == 3:  # some points, but too few
+        rows &= model.seen.point < 40
+    seen = Observations(*(v[rows] for v in vars(model.seen).values()))
+    poses = (v[photos] for v in (model.K, model.R, model.t))
+    few = Reconstruction(np.array(photos), *poses, model.points, model.colours, seen)
+    assert find_lens(few) is None
+
+
 def test_straightening_undoes_the_distortion():
     K = orbit(1)[0].K
     pixels = np.random.default_rng(0).uniform([0, 0], [639, 479], (100, 2))
