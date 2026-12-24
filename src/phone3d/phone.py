@@ -8,11 +8,14 @@ connection is not encrypted, so use it at home and not in a public Wi-Fi.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import hmac
 import json
 import secrets
 import socket
+import socketserver
+import sys
 import threading
 import traceback
 from collections.abc import Callable, Sequence
@@ -88,8 +91,12 @@ class Scan:
             if len(self._photos) >= MAX_PHOTOS:
                 raise Refused(HTTPStatus.CONFLICT, f"{MAX_PHOTOS} photos are the limit")
             path = self.folder / "images" / f"photo-{len(self._photos) + 1:02d}.jpg"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            except OSError as error:
+                path.unlink(missing_ok=True)
+                raise Refused(HTTPStatus.INSUFFICIENT_STORAGE, _storage_problem(error)) from None
             try:
                 photo = read_photo(path)
             except PhotoError:
@@ -124,6 +131,9 @@ class Scan:
             state, message = "done", self._engine(self._photos, self.folder, self._log)
         except ValueError as error:
             state, message = "failed", str(error)
+        except OSError as error:
+            traceback.print_exc()
+            state, message = "failed", _storage_problem(error)
         except Exception:
             traceback.print_exc()
             state, message = "failed", "unexpected error; the terminal shows the details"
@@ -140,6 +150,12 @@ class Scan:
         print(message)
 
 
+def _storage_problem(error: OSError) -> str:
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "the disk of the computer is full"
+    return f"the computer cannot use its disk: {error.strerror or error}"
+
+
 class Server(ThreadingHTTPServer):
     """Serves the page to everyone, and everything else to those who have the key."""
 
@@ -151,6 +167,16 @@ class Server(ThreadingHTTPServer):
         self._folder, self._engine = folder, engine
         self._lock = threading.Lock()
         self.scan = self._new_scan()
+
+    def server_bind(self) -> None:
+        """Without the name lookup of HTTPServer, which can take long in home networks."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address) -> None:
+        """A phone that leaves in the middle of a request is nothing to report."""
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
 
     @property
     def url(self) -> str:
@@ -286,7 +312,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         server = Server((args.host or local_address(), args.port), args.out, scan_photos)
     except OSError as error:
-        parser.error(f"cannot open the page in the local network: {error}")
+        hint = "; is it already running? --port picks another number"
+        in_use = error.errno == errno.EADDRINUSE
+        parser.error(f"cannot open the page in the local network: {error}{hint if in_use else ''}")
     print(qr_text(server.url))
     print(f"Scan this code with the phone, or open {server.url}")
     print("The phone must be in the same Wi-Fi. Press Ctrl+C to stop.")

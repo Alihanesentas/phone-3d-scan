@@ -1,8 +1,11 @@
+import errno
 import http.client
 import json
+import socket
 import struct
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -180,7 +183,11 @@ def test_add_photos_to_a_finished_scan(open_phone):
 
 @pytest.mark.parametrize(
     ("error", "message"),
-    [(ValueError("no overlap"), "no overlap"), (KeyError("secret"), "unexpected error")],
+    [
+        (ValueError("no overlap"), "no overlap"),
+        (KeyError("secret"), "unexpected error"),
+        (OSError(errno.ENOSPC, ""), "disk"),
+    ],
 )
 def test_failed_scan(open_phone, error, message):
     def engine(photos, folder, log):
@@ -194,6 +201,34 @@ def test_failed_scan(open_phone, error, message):
     assert status["state"] == "failed"
     assert message in status["message"]
     assert "secret" not in status["message"]
+
+
+def test_full_disk(open_phone, monkeypatch, tmp_path):
+    phone = open_phone()
+    write = Path.write_bytes
+
+    def fails(path, data):
+        write(path, data[:3])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", fails)
+        status, answer = phone.ask("POST", "/photos", _jpeg())
+    assert (status, answer["error"]) == (507, "the disk of the computer is full")
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert phone.ask("POST", "/photos", _jpeg())[1]["photos"] == 1
+
+
+def test_phone_that_leaves_during_an_upload(open_phone, capfd):
+    phone = open_phone()
+    head = f"POST /photos HTTP/1.1\r\nX-Phone3d-Key: {phone.server.key}\r\nContent-Length: 1000"
+    with socket.create_connection(phone.server.server_address) as connection:
+        connection.sendall(head.encode() + b"\r\n\r\n" + _jpeg())
+        # Close with a reset, as when the phone loses the network.
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    assert phone.ask("GET", "/status")[1]["photos"] == 0
+    time.sleep(0.2)
+    assert capfd.readouterr().err == ""
 
 
 def test_paths_outside_the_scan(open_phone):
