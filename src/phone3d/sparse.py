@@ -138,8 +138,9 @@ def _without_still_background(
     ]
     if not stands_out or np.mean(stands_out) <= 0.5:
         return matches, 0
-    # Without any movement at all there is no object to tell from the background.
-    if np.median([np.sum(move >= STILL_PX) for move in moves]) < MIN_POINTS:
+    # Without movement there is no object to tell from the background. Photos far apart share
+    # little of the object, so it is enough that every second photo has one such pair.
+    if sum(np.sum(move >= STILL_PX) >= MIN_POINTS for move in moves) < len(features) / 2:
         return matches, 0
     kept = [found[move >= STILL_PX] for found, move in zip(matches, moves, strict=True)]
     return kept, sum(map(len, matches)) - sum(map(len, kept))
