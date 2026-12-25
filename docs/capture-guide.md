@@ -8,7 +8,8 @@ least three photos taken from different places.
 - **Object**: something with texture, such as wood, stone, fabric or print. Shiny,
   transparent and plain single-colour surfaces fail. It must not move or change shape.
 - **Table**: put it on something with a busy pattern, for example a newspaper. The pattern
-  helps to find the camera positions. Do not use a mirror or a glass table.
+  helps to find the camera positions. Do not use a mirror or a glass table. A pattern
+  that repeats, such as a checked tablecloth, does harm: it looks the same in many places.
 - **Light**: bright and soft, from all sides. A cloudy day or a lit room is good. Direct
   sun, a flash and your own moving shadow are bad.
 - **Space**: leave room to walk around the object. If there is none, put the camera on a

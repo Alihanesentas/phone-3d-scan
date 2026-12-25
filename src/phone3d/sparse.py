@@ -31,6 +31,10 @@ MIN_POINTS = 20
 MAX_STARTS = 10
 """Pairs of photos tried as the start of the model."""
 
+MIN_AGREEMENT = 0.85
+"""Share of the matches of two neighbouring photos that should agree on one pose. It is 0.94
+or more in all test scenes that work, and 0.77 or less where a repeating pattern spoils them."""
+
 STILL_PX = 1.0
 """Matches that move less than this between two photos count as standing still."""
 
@@ -103,12 +107,33 @@ def reconstruct(
     log(f"{len(verified)} of {len(pairs)} photo pairs overlap")
     if not verified:
         raise ReconstructionError("no two photos overlap well enough")
+    agreement = _agreement(dict(zip(pairs, matches, strict=True)), verified)
+    if agreement < MIN_AGREEMENT:
+        log(
+            f"warning: only {agreement:.0%} of the matches between neighbouring photos agree. "
+            "The model may be wrong. A pattern that repeats, such as a checked cloth, looks "
+            "the same in many places: cover it, for example with a newspaper"
+        )
     track = _tracks(features, {pair: found for pair, (found, _) in verified.items()})
     model = _grow(features, K, track, verified, log)
     for _ in range(3):
         model.triangulate()
         model.refine(iterations=20)
     return replace(model.result(images), still_background=still > 0)
+
+
+def _agreement(
+    matches: dict[tuple[int, int], np.ndarray],
+    verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]],
+) -> float:
+    """Median over the photos: share of the matches with the photo's best partner that agree
+    on one pose. Photos without a partner do not count."""
+    best: dict[int, tuple[int, float]] = {}
+    for pair, (agreeing, _) in verified.items():
+        for photo in pair:
+            share = len(agreeing) / len(matches[pair])
+            best[photo] = max(best.get(photo, (0, 0.0)), (len(agreeing), share))
+    return float(np.median([share for _, share in best.values()]))
 
 
 def _grow(

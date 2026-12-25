@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
+from phone3d import synthetic
 from phone3d.bundle import Observations, adjust, reprojection_errors
 from phone3d.camera import orbit
 from phone3d.cli import main
@@ -167,6 +168,23 @@ def test_another_start_is_tried_when_the_first_pair_leads_nowhere():
     centres = np.stack([c.centre for c in cameras])
     s, R, t = align(model.centres, centres)
     assert np.linalg.norm(s * model.centres @ R.T + t - centres, axis=1).max() < 0.002
+
+
+def test_a_repeating_pattern_is_reported(monkeypatch):
+    """A cloth with a pattern every 4 cm looks the same in many places."""
+    plain = synthetic.texture
+
+    def cloth(points, seed):
+        on_table = np.abs(points[:, 2:]) < 1e-6
+        return plain(np.where(on_table, points % 0.04, points), seed)
+
+    cameras = orbit(6, arc_deg=90, width=400, height=300)
+    for texture, repeats in ((plain, False), (cloth, True)):
+        monkeypatch.setattr(synthetic, "texture", texture)
+        images = [Scene().render(c, samples=1, noise=1.0, seed=i)[0] for i, c in enumerate(cameras)]
+        lines = []
+        reconstruct(images, cameras[0].K, log=lines.append)
+        assert any("pattern that repeats" in line for line in lines) == repeats
 
 
 def test_photos_without_overlap_are_an_error():
