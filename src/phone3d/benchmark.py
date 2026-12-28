@@ -173,19 +173,23 @@ def _fit(vertices: np.ndarray, surface: np.ndarray, size: float) -> np.ndarray:
     return vertices
 
 
-def _views(truth: Truth, long_side: int = 200) -> np.ndarray:
-    """How many photos show each true point, by drawing all points into small depth pictures."""
+def _views(truth: Truth) -> np.ndarray:
+    """How many photos show each true point, by drawing all points into coarse depth pictures.
+
+    Places seen at a flat angle, below about 20°, do not count.
+    """
     count = np.zeros(len(truth.points), int)
     for camera in truth.cameras.values():
-        scale = long_side / max(camera.width, camera.height)
         pixel = np.nan_to_num(camera.project(truth.points), nan=-1e6)
         rows = np.flatnonzero(camera.in_image(pixel))
         depth = camera.transform(truth.points[rows])[:, 2]
-        u, v = (pixel[rows] * scale).astype(int).T
-        cell = v * (long_side + 1) + u
-        nearest = np.full(cell.max(initial=0) + 1, np.inf)
-        np.minimum.at(nearest, cell, depth)
-        count[rows] += depth < nearest[cell] + 0.02 * truth.size
+        # Large enough to hold several points, or those behind would show through.
+        cell = 0.01 * truth.size / truth.distance * camera.K[0, 0]
+        u, v = ((pixel[rows] + 0.5) / cell).astype(int).T
+        index = v * (int(camera.width / cell) + 1) + u
+        nearest = np.full(index.max(initial=0) + 1, np.inf)
+        np.minimum.at(nearest, index, depth)
+        count[rows] += depth < nearest[index] + 0.02 * truth.size
     return count
 
 

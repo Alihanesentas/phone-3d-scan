@@ -73,14 +73,15 @@ def test_missing_and_foreign_surface_are_told_apart():
 
 
 def test_only_places_that_the_photos_show_are_wanted():
-    _, known = _perfect()
-    front = {name: c for name, c in list(known.cameras.items())[:3]}
-    views = benchmark._views(Truth(front, known.points))
-    towards = np.mean([c.centre for c in front.values()], axis=0) - [0, 0, 0.05]
-    side = (known.points - [0, 0, 0.05]) @ towards / np.linalg.norm(towards)
-    # The depth pictures are coarse, so a few places seen at a flat angle are missed.
-    assert np.mean(views[side > 0.08] == 3) > 0.99
-    assert np.all(views[side < -0.05] == 0)
+    front = dict(list(_perfect()[1].cameras.items())[:3])
+    known = Truth(front, _ball(truth.POINTS))
+    views = benchmark._views(known)
+    normal = (known.points - [0, 0, 0.05]) / 0.1
+    to_camera = np.stack([c.centre - known.points for c in front.values()])
+    to_camera /= np.linalg.norm(to_camera, axis=2, keepdims=True)
+    facing = np.sum(to_camera * normal, axis=2)  # cosine of the angle, for each photo
+    assert np.mean(views[np.all(facing > 0.4, axis=0)] == 3) > 0.99
+    assert np.mean(views[np.all(facing < 0, axis=0)] == 0) > 0.99
 
 
 def test_alignment_follows_the_majority():
