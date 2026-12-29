@@ -80,7 +80,31 @@ nine more prepared or downloaded NAVI scenes were not run, for lack of time and 
 3. **Two photos that share only a flat strip** get a wrong relative pose from right matches. In
    `rhino-03` 11 of the 15 accepted pairs more than 45° apart are over 5° off.
 
-Tried on the tuning scenes and dropped:
+## Attempt: place a photo beside a single other one
+
+`_Model.add_beside` answers point 1: the pose comes from the pair, the distance from at least five
+known points that agree. In the test, a walk whose points are mostly seen by two photos, it
+places 8 of 8 photos instead of 2. On real photos the result is mixed, before and after:
+
+| Scene | Placed | Placed right | Rotation | Precision | Found |
+|---|---|---|---|---|---|
+| `rhino-03` | 68 → 68 % | 47 → 47 % | 2.71 → 2.71° | 90 → 90 % | 8 → 8 % |
+| `rhino-08` | 16 → 25 % | **12 → 6 %** | 2.93 → 5.20° | 78 → 59 % | **16 → 3 %** |
+| `rhino-01` (held out) | 50 → 50 % | 43 → 43 % | 3.15 → 3.15° | 21 → 21 % | 0 → 0 % |
+| `rhino-05` (held out) | 25 → 25 % | 0 → 0 % | 21.6 → 21.6° | 0 → 0 % | 0 → 0 % |
+| `rhino-10-ipad` (held out) | **62 → 54 %** | 46 → 41 % | 1.56 → 1.63° | 0 → 5 % | 0 → 0 % |
+| `pipes` (held out) | 64 → 93 % | 64 → 71 % | 2.33 → 0.97° | 24 → 26 % | 1 → 1 % |
+
+It is not an improvement as it stands. In `rhino-08` more photos fit, and so another start of the
+model wins: the one with the most photos, not the best one. Why `rhino-10-ipad` loses photos was
+not looked into, because it is held out. In `rhino-03` it changes nothing, because the
+pose from two photos is not exact enough for the known points to agree within 4 px: for photo
+009 only 4 of 10 do, although their distances lie within 15 % of each other. The next step would
+be to adjust the pose and the shared points together before judging the fit.
+
+## Tried and dropped
+
+On the tuning scenes:
 
 - Features from photos of 2400 instead of 1200 px: 1000 features become 5000, but the accepted
   pairs do not increase (38 instead of 40 in `rhino-08`).
