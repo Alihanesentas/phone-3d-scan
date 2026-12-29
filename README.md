@@ -2,8 +2,9 @@
 
 Build 3D models from photos taken with a phone.
 
-Status: early. Photos to coloured mesh works on a synthetic scene. Real photos have not been
-tried. The approach is described in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
+Status: early. Photos to coloured mesh works on a synthetic scene. On real phone photos it
+mostly fails so far: see the [benchmark](docs/benchmark-real-photos.md). The approach is described
+in [docs/decisions/0001](docs/decisions/0001-reconstruction-approach.md).
 
 ## Setup
 
