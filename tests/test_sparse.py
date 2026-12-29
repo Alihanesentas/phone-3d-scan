@@ -1,3 +1,5 @@
+from itertools import combinations
+
 import cv2
 import numpy as np
 import pytest
@@ -6,11 +8,12 @@ from phone3d import synthetic
 from phone3d.bundle import Observations, adjust, reprojection_errors
 from phone3d.camera import orbit
 from phone3d.cli import main
-from phone3d.features import detect, match
+from phone3d.features import Features, detect, match
 from phone3d.ply import write_ply
-from phone3d.pose import rotation_error_deg
+from phone3d.pose import relative_pose, rotation_error_deg
 from phone3d.sparse import (
     ReconstructionError,
+    _grow,
     _tracks,
     _without_still_background,
     align,
@@ -263,3 +266,65 @@ def test_a_walk_keeps_all_its_matches():
     pairs = candidate_pairs(len(images))
     matches = [match(features[i], features[j]) for i, j in pairs]
     assert _without_still_background(features, pairs, matches)[1] == 0
+
+
+def _chain(shared: int, flat: bool = False, n: int = 8):
+    """Matches of a walk where nearly every point is seen by two neighbouring photos only.
+
+    ``shared`` points of each photo are also seen by the next but one. This is what casual
+    photos of real objects look like: they change too much from photo to photo.
+    """
+    rng = np.random.default_rng(0)
+    cameras = orbit(n, arc_deg=20 * (n - 1), width=1200, height=900)
+    pixels, tracks = [[] for _ in cameras], [[] for _ in cameras]
+    number = 0
+    for first in range(n - 1):
+        for count, length in ((80, 2), (shared, 3)):
+            low, high = ([-0.15, -0.15, 0], [0.15, 0.15, 0 if flat else 0.15])
+            points = rng.uniform(low, high, (count, 3))
+            for k in range(first, min(first + length, n)):
+                pixels[k].append(cameras[k].project(points) + rng.normal(0, 0.3, (count, 2)))
+                tracks[k].append(np.arange(number, number + count))
+            number += count
+    features = [
+        Features(np.concatenate(p), np.zeros((len(np.concatenate(p)), 128))) for p in pixels
+    ]
+    tracks = [np.concatenate(t) for t in tracks]
+    verified = {}
+    for i, j in combinations(range(n), 2):
+        _, a, b = np.intersect1d(tracks[i], tracks[j], return_indices=True)
+        if len(a) >= 20:
+            pose = relative_pose(
+                features[i].pixels[a], features[j].pixels[b], cameras[i].K, cameras[j].K
+            )
+            verified[i, j] = np.stack([a, b], axis=1)[pose.inliers], pose
+    return cameras, features, verified
+
+
+def test_places_photos_that_share_points_with_only_one_other():
+    cameras, features, verified = _chain(shared=8)
+    K = np.stack([c.K for c in cameras])
+    track = _tracks(features, {pair: found for pair, (found, _) in verified.items()})
+    model = _grow(features, K, track, verified, lambda _: None)
+    model.refine(iterations=20)
+    assert sorted(model.placed) == list(range(8))
+    truth = np.stack([c.centre for c in cameras])
+    s, R, t = align(model._centres(), truth)
+    away = np.linalg.norm(s * model._centres() @ R.T + t - truth, axis=1)
+    assert away.max() < 0.02  # metres; the cameras are 0.55 m from the object
+
+
+def test_does_not_guess_the_distance_of_a_photo():
+    """Without a point that a third photo sees, nothing tells how far the photo is."""
+    cameras, features, verified = _chain(shared=0)
+    K = np.stack([c.K for c in cameras])
+    track = _tracks(features, {pair: found for pair, (found, _) in verified.items()})
+    assert len(_grow(features, K, track, verified, lambda _: None).placed) == 2
+
+
+def test_does_not_trust_the_pose_of_a_flat_pair():
+    """Two photos of a plane allow two poses, and the few known points fit both."""
+    cameras, features, verified = _chain(shared=8, flat=True)
+    K = np.stack([c.K for c in cameras])
+    track = _tracks(features, {pair: found for pair, (found, _) in verified.items()})
+    assert len(_grow(features, K, track, verified, lambda _: None).placed) == 2

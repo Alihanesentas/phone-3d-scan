@@ -28,6 +28,10 @@ MIN_ANGLE_DEG = 2.0
 """Points seen under a smaller angle have an unreliable depth and are dropped."""
 MIN_POINTS = 20
 """Known points a photo must see to be added."""
+MIN_SHARED = 5
+"""Known points that must agree on the distance of a photo placed next to a single other one."""
+MAX_FLAT = 0.8
+"""Two photos allow two poses if more of their matches than this lie on one plane."""
 MAX_STARTS = 10
 """Pairs of photos tried as the start of the model."""
 
@@ -162,7 +166,7 @@ def _grow(
         except ReconstructionError as problem:
             error = error or problem
             continue
-        while model.add_next():
+        while model.add_next() or model.add_beside(verified):
             model.triangulate()
             if len(model.placed) % 4 == 0 or len(model.placed) < 6:
                 model.refine(iterations=5)
@@ -309,6 +313,64 @@ class _Model:
             # A photo that failed earlier may see enough points now.
             self.failed.clear()
             return True
+
+    def add_beside(self, verified: dict[tuple[int, int], tuple[np.ndarray, RelativePose]]) -> bool:
+        """Place a photo next to the placed one it shares most matches with; False if none fits.
+
+        In casual photos most points are seen by two photos only. Such a photo has many matches
+        with one placed photo but too few known points for :meth:`add_next`. The two photos
+        give everything but the distance between them, and that needs only a few known points.
+        """
+        pairs = [
+            (len(found), i, j)
+            for (i, j), (found, _) in verified.items()
+            if (i in self.placed) != (j in self.placed)
+        ]
+        for _, i, j in sorted(pairs, reverse=True):
+            pose = verified[i, j][1]
+            R, t = pose.R, pose.t
+            old, new = i, j
+            if j in self.placed:
+                old, new = j, i
+                R, t = R.T, -R.T @ t
+            rows = np.flatnonzero((self.photo == new) & self.known[self.track])
+            if rows.size < MIN_SHARED or self._is_flat(i, j):
+                continue
+            # With the distance s, a known point lies at a + s t in the new photo.
+            a = (self.points[self.track[rows]] @ self.R[old].T + self.t[old]) @ R.T
+            ray = _directions(self.pixel[rows], self.K[new])
+            u, v = np.cross(ray, a), np.cross(ray, t)
+            each = -np.sum(u * v, axis=1) / np.maximum(np.sum(v * v, axis=1), 1e-12)
+            best, most = 0.0, 0
+            for s in each[each > 0]:
+                close = self._errors(rows, new, a + s * t) < 2 * MAX_ERROR_PX
+                if close.sum() > most:
+                    best, most = float(np.median(each[close])), int(close.sum())
+            if most < MIN_SHARED or most < rows.size / 2:
+                continue
+            self.R[new], self.t[new] = R @ self.R[old], R @ self.t[old] + best * t
+            self.placed.append(new)
+            self.failed.clear()
+            return True
+        return False
+
+    def _errors(self, rows: np.ndarray, photo: int, cam: np.ndarray) -> np.ndarray:
+        """Distance in pixels of the rows from points in the coordinates of ``photo``."""
+        K = self.K[photo]
+        z = np.where(cam[:, 2] > 1e-9, cam[:, 2], np.nan)[:, None]
+        away = cam[:, :2] / z * K[[0, 1], [0, 1]] + K[:2, 2] - self.pixel[rows]
+        return np.nan_to_num(np.linalg.norm(away, axis=1), nan=np.inf)
+
+    def _is_flat(self, i: int, j: int) -> bool:
+        """Whether most points that two photos share lie on one plane."""
+        rows_i, rows_j = self._common(i, j)
+        if rows_i.size < MIN_POINTS:
+            return True
+        cv2.setRNGSeed(0)
+        _, on = cv2.findHomography(
+            self.pixel[rows_i], self.pixel[rows_j], cv2.RANSAC, 2 * MAX_ERROR_PX
+        )
+        return on is None or np.mean(on) > MAX_FLAT
 
     def _rows(self) -> np.ndarray:
         """Usable rows of placed photos."""
