@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -34,6 +34,17 @@ MANY_PHOTOS = 80
 """All photos are compared with each other, so more take very long."""
 
 
+@dataclass(frozen=True, eq=False)
+class Result:
+    """What a set of photos gives, before it is written to files."""
+
+    names: list[str]  # file names of the photos that could be read
+    model: Reconstruction  # ``photos`` counts along ``names``
+    mesh: Mesh  # the object, or everything if it cannot be told from its surroundings
+    everything: Mesh
+    cut_out: bool  # the object was found
+
+
 def scan_photos(
     paths: Sequence[Path],
     folder: Path,
@@ -43,6 +54,21 @@ def scan_photos(
     """Write the model to ``folder`` as GLB, PLY and a page to look at it; returns a summary.
 
     ``model`` is the object without its table, ``everything`` includes the surroundings.
+    The other arguments and the errors are those of :func:`build`.
+    """
+    result = build(paths, log, focal_35mm)
+    _write(folder, "model", result.mesh)
+    _write(folder, "everything", result.everything)
+    placed = len(result.model.photos)
+    return f"{len(result.mesh.faces)} triangles from {placed} of {len(paths)} photos"
+
+
+def build(
+    paths: Sequence[Path],
+    log: Callable[[str], None] = lambda _: None,
+    focal_35mm: float = USUAL_FOCAL_35MM,
+) -> Result:
+    """Reconstruct the object in the photos.
 
     ``focal_35mm`` is used if no photo has its focal length in the metadata.
 
@@ -86,9 +112,7 @@ def scan_photos(
     if mesh is None or not len(mesh.faces):
         log("warning: cannot tell the object from its surroundings, so all of it is shown")
         mesh = everything
-    _write(folder, "model", mesh)
-    _write(folder, "everything", everything)
-    return f"{len(mesh.faces)} triangles from {len(model.photos)} of {len(paths)} photos"
+    return Result(list(photos), model, mesh, everything, mesh is not everything)
 
 
 def _read(path: Path) -> tuple[Photo, tuple[np.ndarray, float]]:
